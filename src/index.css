@@ -1,0 +1,61 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap');
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f5f4f4;
+  --card: #ffffff;
+  --fg: #111111;
+  --muted: #6b6767;
+  --line: #e7e3e3;
+  --soft: #f3f0f0;
+  --primary: #dc2626;
+  --primary-hover: #b91c1c;
+  --side: #0c0c0c;
+  --side-deep: #1c1c1c;
+  --side-muted: #a8a29e;
+  --side-line: #333030;
+  --shadow: 0 1px 2px rgb(17 17 17 / 0.05), 0 4px 16px -4px rgb(17 17 17 / 0.08);
+}
+.dark {
+  --bg: #080808;
+  --card: #141414;
+  --fg: #f2eeee;
+  --muted: #9c9494;
+  --line: #262222;
+  --soft: #1c1a1a;
+  --primary: #ef4444;
+  --primary-hover: #dc2626;
+  --side: #000000;
+  --side-deep: #181414;
+  --side-muted: #a8a29e;
+  --side-line: #2e2a2a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px -6px rgb(0 0 0 / 0.6);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-soft: var(--soft);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-side: var(--side);
+  --color-side-deep: var(--side-deep);
+  --color-side-muted: var(--side-muted);
+  --color-side-line: var(--side-line);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, serif;
+  --shadow-card: var(--shadow);
+}
+
+@layer base {
+  html { font-family: var(--font-sans); background: var(--bg); color: var(--fg); }
+  ::selection { background: var(--primary); color: #fff; }
+  * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  *:hover { scrollbar-color: var(--line) transparent; }
+}
+.recharts-wrapper *:focus { outline: none; }

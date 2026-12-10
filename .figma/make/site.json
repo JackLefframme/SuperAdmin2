@@ -1,0 +1,10 @@
+{
+  "description": "Manage and organize your organization's data efficiently with a user-friendly database interface designed for super admins to streamline operations.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
