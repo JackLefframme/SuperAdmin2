@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Bell, Boxes, KanbanSquare, LayoutGrid, Menu, Moon, Printer, Search, Settings as Cog, Sun, Users as UsersIcon, X } from 'lucide-react'
 import { ORGS, ORG_IDS, type OrgId } from './data'
-import { Login, ProfileMenu, DEMO, initials, type Me } from './components/Account'
+import { Login, ProfileMenu, initials } from './components/Account'
+import { useAuth, NoAccess, Splash } from './auth'
 import { Overview, OrgPage, type Filter } from './components/Analytics'
 import { Inventory, Queue, Settings, Users } from './components/Operations'
 
@@ -34,11 +35,15 @@ export default function App() {
   const [dark, setDark] = useState(false)
   const [open, setOpen] = useState(false)
   const [notif, setNotif] = useState(false)
-  const [me, setMe] = useState<Me | null>(DEMO[0])
+  const auth = useAuth()
+  const [edits, setEdits] = useState<{ name?: string }>({})
+  const me = auth.me ? { ...auth.me, ...edits } : null
   const [alerts, setAlerts] = useState(ALERTS)
   useEffect(() => { document.documentElement.classList.toggle('dark', dark) }, [dark])
 
-  if (!me) return <Login onSignIn={(m) => { setMe(m); setPage('overview') }} />
+  if (auth.loading) return <Splash>Loading…</Splash>
+  if (!auth.session) return <Login />
+  if (!me) return <NoAccess error={auth.error} onSignOut={auth.signOut} />
   const unread = alerts.filter((a) => !a.read).length
 
   const go = (p: Page) => { setPage(p); setOpen(false); window.scrollTo({ top: 0 }) }
@@ -105,7 +110,7 @@ export default function App() {
                 </div>
               )}
             </div>
-            <ProfileMenu me={me} setMe={setMe} onSignOut={() => setMe(null)} />
+            <ProfileMenu me={me} setMe={(m) => setEdits({ name: m.name })} onSignOut={auth.signOut} />
           </div>
         </header>
         <main className="p-4 md:p-6 xl:p-8 max-w-[1500px]">

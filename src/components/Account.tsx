@@ -2,14 +2,9 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowRight, Check, Eye, EyeOff, Loader2, Lock, LogOut, Mail, Printer, Settings, User, X } from 'lucide-react'
 import { ORGS, ORG_IDS } from '../data'
 import { btnGhost, btnPrimary } from './ui'
+import { supabase } from '../supabase'
 
-export type Me = { name: string; email: string; role: string }
-
-export const DEMO: Me[] = [
-  { name: 'Ramon Aquino', email: 'ramon@printhub.ph', role: 'Super Admin' },
-  { name: 'Teresita Lim', email: 'teresita@printhub.ph', role: 'Super Admin' },
-  { name: 'Ana Cruz', email: 'ana.cruz@snapprint.ph', role: 'Staff' },
-]
+export type Me = { name: string; email: string; role: string; org?: string; last?: string }
 
 export const initials = (n: string) => n.split(' ').map((p) => p[0]).slice(0, 2).join('')
 
@@ -52,7 +47,7 @@ export function ProfileMenu({ me, setMe, onSignOut }: { me: Me; setMe: (m: Me) =
             <div><p className="font-semibold text-lg">{me.name}</p><p className="text-sm text-muted">{me.email}</p></div>
           </div>
           <dl className="text-sm space-y-3">
-            {[['Role', me.role], ['Organization', 'PrintHub Solutions — All orgs'], ['Last sign-in', '4 Oct 2026, 8:02 AM']].map(([k, v]) => (
+            {[['Role', me.role], ['Organization', me.org ?? '—'], ['Last sign-in', me.last ?? '—']].map(([k, v]) => (
               <div key={k} className="flex justify-between"><dt className="text-muted">{k}</dt><dd className="font-medium">{v}</dd></div>
             ))}
           </dl>
@@ -77,7 +72,7 @@ function AccountFields({ me }: { me: Me }) {
       <label className="block text-xs font-semibold mb-1.5">Display Name</label>
       <input name="name" defaultValue={me.name} className={input} />
       <label className="block text-xs font-semibold mb-1.5">Email</label>
-      <input name="email" type="email" defaultValue={me.email} className={input} />
+      <input name="email" type="email" defaultValue={me.email} readOnly className={`${input} opacity-60 cursor-not-allowed`} />
       <label className="block text-xs font-semibold mb-1.5">Role</label>
       <div className="h-10 rounded-lg bg-soft px-3 grid items-center text-sm text-muted">{me.role}</div>
     </>
@@ -86,17 +81,22 @@ function AccountFields({ me }: { me: Me }) {
 
 const LOGIN_PHOTO = 'https://images.unsplash.com/photo-1758183961426-88d64eb5f787?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&q=80&w=1400'
 
-export function Login({ onSignIn }: { onSignIn: (m: Me) => void }) {
+export function Login() {
   const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [show, setShow] = useState(false)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
-    const m = DEMO.find((d) => d.email === email.trim().toLowerCase())
-    if (!m) return setErr('No account found for that email. Pick a demo account below.')
     setBusy(true)
-    setTimeout(() => onSignIn(m), 450)
+    setErr('')
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password })
+    if (error) {
+      setErr(error.message === 'Invalid login credentials' ? 'Wrong email or password.' : error.message)
+      setBusy(false)
+    }
+    // On success the app notices the new session by itself and shows the dashboard.
   }
   const field = 'flex items-center gap-2.5 h-12 rounded-lg bg-card px-3.5 shadow-card focus-within:ring-2 focus-within:ring-fg'
   return (
@@ -131,51 +131,28 @@ export function Login({ onSignIn }: { onSignIn: (m: Me) => void }) {
           <p className="text-sm text-muted mt-2 mb-8">Welcome back</p>
 
           <label htmlFor="login-email" className="block text-xs font-semibold mb-2">Email</label>
-          <div className={`${field} ${err ? 'ring-2 ring-primary' : ''}`}>
+          <div className={field}>
             <Mail size={16} className="text-muted shrink-0" />
             <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => { setEmail(e.target.value); setErr('') }} placeholder="you@printhub.ph" className="flex-1 min-w-0 bg-transparent text-sm outline-none" />
           </div>
-          {err && <p role="alert" className="text-xs text-primary mt-2">{err}</p>}
 
           <div className="flex items-center justify-between mt-5 mb-2">
             <label htmlFor="login-pass" className="text-xs font-semibold">Password</label>
-            <a href="#" className="text-xs text-muted hover:text-primary">Forgot password?</a>
+            <span className="text-xs text-muted">Forgot it? Ask your super admin.</span>
           </div>
           <div className={field}>
             <Lock size={16} className="text-muted shrink-0" />
-            <input id="login-pass" type={show ? 'text' : 'password'} autoComplete="current-password" defaultValue="printhub2026" className="flex-1 min-w-0 bg-transparent text-sm outline-none" />
+            <input id="login-pass" type={show ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setErr('') }} required className="flex-1 min-w-0 bg-transparent text-sm outline-none" />
             <button type="button" onClick={() => setShow(!show)} className="text-muted hover:text-fg" aria-label={show ? 'Hide password' : 'Show password'}>{show ? <EyeOff size={17} /> : <Eye size={17} />}</button>
           </div>
 
-          <label className="mt-5 flex items-center gap-2.5 text-sm text-muted select-none cursor-pointer">
-            <input type="checkbox" defaultChecked className="size-4 accent-[var(--primary)]" /> Keep me signed in
-          </label>
+          {err && <p role="alert" className="text-xs text-primary mt-3">{err}</p>}
 
           <button disabled={busy} className="mt-7 w-full h-12 rounded-lg bg-fg text-bg font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors hover:bg-primary hover:text-white disabled:opacity-70">
             {busy ? <><Loader2 size={16} className="animate-spin" /> Signing in…</> : <>Sign in <ArrowRight size={16} /></>}
           </button>
 
-          <div className="mt-10">
-            <p className="text-sm font-medium mb-3">Demo accounts</p>
-            <div className="grid gap-2">
-              {DEMO.map((d) => {
-                const on = email === d.email
-                return (
-                  <button key={d.email} type="button" onClick={() => { setEmail(d.email); setErr('') }}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors ${on ? 'bg-card shadow-card' : 'hover:bg-card'}`}>
-                    <span className={`grid place-items-center size-8 rounded-full text-xs font-bold ${d.role === 'Staff' ? 'bg-soft text-fg' : 'bg-primary text-white'}`}>{initials(d.name)}</span>
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-sm font-medium truncate">{d.name}</span>
-                      <span className="block text-xs text-muted truncate">{d.email}</span>
-                    </span>
-                    <span className="text-xs text-muted">{d.role}</span>
-                    {on && <Check size={15} className="text-primary" />}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="text-xs text-muted mt-3">Any password works</p>
-          </div>
+          <p className="mt-10 text-xs text-muted">Accounts are created by your super admin. No account yet? Ask them to add you.</p>
         </form>
       </main>
     </div>
