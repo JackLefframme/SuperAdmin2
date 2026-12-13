@@ -468,11 +468,11 @@ export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean 
     const rev = (rows: DbOrder[]) => rows.reduce((s, r) => s + Number(r.total), 0)
 
     const mine = live.orders.filter((r) => r.org === org)
-    const cur = mine.filter((r) => inRange(r, start, now + 1))
+    const cur = mine.filter((r) => inRange(r, start, now + DAY))
     const prev = mine.filter((r) => inRange(r, prevStart, start))
 
     // Rank among the four businesses by revenue in the last 30 days
-    const totals = ORG_IDS.map((id) => ({ id, v: rev(live.orders.filter((r) => r.org === id && inRange(r, start, now + 1))) }))
+    const totals = ORG_IDS.map((id) => ({ id, v: rev(live.orders.filter((r) => r.org === id && inRange(r, start, now + DAY))) }))
     totals.sort((a, b) => b.v - a.v)
     const rank = totals.findIndex((t) => t.id === org) + 1
 
