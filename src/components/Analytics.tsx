@@ -78,37 +78,48 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   }
 }
 
-function useLive(days: number) {
-  const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[] }>({
-    loading: true, error: null, warnings: [], orders: [], products: [], top: [],
+function useLive(days: number, only?: OrgId[]) {
+  const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[]; updatedAt: Date | null }>({
+    loading: true, error: null, warnings: [], orders: [], products: [], top: [], updatedAt: null,
   })
+  const [tick, setTick] = useState(0)
+
+  // Re-fetch every 30 seconds, and again whenever the browser tab becomes visible
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 30000)
+    const onVisible = () => { if (document.visibilityState === 'visible') setTick((t) => t + 1) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible) }
+  }, [])
+
   useEffect(() => {
     let off = false
-    setS((p) => ({ ...p, loading: true, error: null }))
+    setS((p) => ({ ...p, error: null }))
     ;(async () => {
       const since = new Date(Date.now() - days * 2 * DAY).toISOString()
       const warnings: string[] = []
-      const parts = await Promise.all(ORG_IDS.map(async (o) => {
+      const parts = await Promise.all((only ?? ORG_IDS).map(async (o) => {
         try { return await loadOrg(o, days, since) }
         catch (e: any) { warnings.push(`${ORGS[o].name}: ${e?.message ?? String(e)}`); return null }
       }))
       const ok = parts.filter((p): p is NonNullable<typeof p> => !!p)
-      if (!off) setS({ loading: false, error: null, warnings, orders: ok.flatMap((p) => p.orders), products: ok.flatMap((p) => p.products), top: ok.flatMap((p) => p.top) })
+      if (!off) setS({ loading: false, error: null, warnings, orders: ok.flatMap((p) => p.orders), products: ok.flatMap((p) => p.products), top: ok.flatMap((p) => p.top), updatedAt: new Date() })
     })()
     return () => { off = true }
-  }, [days])
-  return s
+  }, [days, only?.join(','), tick])
+
+  return useMemo(() => ({ ...s, refresh: () => setTick((t) => t + 1) }), [s])
 }
 
 /* ---------- Filters ---------- */
 
-export function FilterBar({ f, setF }: { f: Filter; setF: (f: Filter) => void }) {
+export function FilterBar({ f, setF, lockOrg }: { f: Filter; setF: (f: Filter) => void; lockOrg?: OrgId }) {
   const [custom, setCustom] = useState(false)
   return (
     <div className="flex flex-wrap items-center gap-2 mb-5">
-      <select value={f.org} onChange={(e) => setF({ ...f, org: e.target.value as Filter['org'] })} className={selectCls} aria-label="Organization">
-        <option value="all">All organizations</option>
-        {ORG_IDS.map((o) => <option key={o} value={o}>{ORGS[o].name}</option>)}
+      <select value={lockOrg ?? f.org} disabled={!!lockOrg} onChange={(e) => setF({ ...f, org: e.target.value as Filter['org'] })} className={selectCls} aria-label="Organization">
+        {!lockOrg && <option value="all">All organizations</option>}
+        {(lockOrg ? [lockOrg] : ORG_IDS).map((o) => <option key={o} value={o}>{ORGS[o].name}</option>)}
       </select>
       <select
         value={custom ? 'custom' : String(f.days)}
@@ -141,10 +152,10 @@ export function FilterBar({ f, setF }: { f: Filter; setF: (f: Filter) => void })
 
 /* ---------- Overview (live data) ---------- */
 
-export function Overview({ f, setF }: { f: Filter; setF: (f: Filter) => void }) {
-  const orgs = f.org === 'all' ? ORG_IDS : [f.org]
+export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF: (f: Filter) => void; lockOrg?: OrgId; name?: string; readOnly?: boolean }) {
+  const orgs = lockOrg ? [lockOrg] : f.org === 'all' ? ORG_IDS : [f.org]
   const isRev = f.metric === 'revenue'
-  const live = useLive(f.days)
+  const live = useLive(f.days, lockOrg ? [lockOrg] : undefined)
   const [po, setPo] = useState<string[]>([])
 
   const m = useMemo(() => {
@@ -186,10 +197,10 @@ export function Overview({ f, setF }: { f: Filter; setF: (f: Filter) => void }) 
     return {
       cur: stat(cur), prev: stat(prev),
       revSeries: [...revBuckets.values()], cntSeries: [...cntBuckets.values()],
-      low, recent: cur.slice(0, 8).map((r) => ({ ...r, org: r.org! })),
+      low, recent: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 8).map((r) => ({ ...r, org: r.org! })),
       top: live.top.filter((t) => orgs.includes(t.org!)).map((t) => ({ name: t.name, org: t.org!, revenue: Number(t.revenue), qty: Number(t.qty) })),
     }
-  }, [live, f.days, f.org])
+  }, [live, f.days, f.org, lockOrg])
 
   const series = isRev ? m.revSeries : m.cntSeries
   const byOrg = orgs.map((o) => ({ name: ORGS[o].short, org: o, value: series.reduce((s: number, r: any) => s + (r[o] as number), 0) }))
@@ -203,10 +214,11 @@ export function Overview({ f, setF }: { f: Filter; setF: (f: Filter) => void }) 
 
   return (
     <>
-      <PageHead title="Good morning, Ramon" sub="All organizations" />
-      <FilterBar f={f} setF={setF} />
+      <PageHead title={`Good morning${name ? ', ' + name.split(/[ @]/)[0] : ''}`} sub={lockOrg ? ORGS[lockOrg].name : 'All organizations'} />
+      <FilterBar f={f} setF={setF} lockOrg={lockOrg} />
 
       {live.loading && <p className="text-sm text-muted mb-3">Loading data from Supabase…</p>}
+      {live.updatedAt && <p className="text-xs text-muted mb-3">Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s · <button onClick={live.refresh} className="underline">Refresh now</button></p>}
       {live.error && <p className="text-sm text-red-600 mb-3">Could not load data: {live.error}</p>}
       {live.warnings.map((w) => <p key={w} className="text-sm text-amber-600 mb-1">Could not reach {w}</p>)}
 
@@ -292,9 +304,9 @@ export function Overview({ f, setF }: { f: Filter; setF: (f: Filter) => void }) 
                         <div className="tabular-nums font-semibold text-sm">{i.qty} <span className="text-muted font-normal">/ {i.reorder}</span></div>
                       </div>
                     </div>
-                    <button disabled={done} onClick={() => setPo([...po, i.sku])} className={`mt-2.5 w-full justify-center ${done ? `${btnGhost} text-emerald-600` : btnPrimary} !py-1.5 !text-xs`}>
+                    {!readOnly && <button disabled={done} onClick={() => setPo([...po, i.sku])} className={`mt-2.5 w-full justify-center ${done ? `${btnGhost} text-emerald-600` : btnPrimary} !py-1.5 !text-xs`}>
                       {done ? <><Check size={14} /> PO drafted</> : <><Plus size={14} /> Create purchase order</>}
-                    </button>
+                    </button>}
                   </li>
                 )
               })}
@@ -442,10 +454,10 @@ function VizChart({ v, color }: { v: Viz; color: string }) {
   )
 }
 
-export function OrgPage({ org }: { org: OrgId }) {
+export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean }) {
   const o = ORGS[org]
   const DAYS = 30
-  const live = useLive(DAYS)
+  const live = useLive(DAYS, restricted ? [org] : undefined)
 
   const m = useMemo(() => {
     const now = Date.now()
@@ -477,7 +489,7 @@ export function OrgPage({ org }: { org: OrgId }) {
 
     const top = live.top.filter((t) => t.org === org).map((t) => ({ name: t.name, v: Number(t.revenue) })).sort((a, b) => b.v - a.v).slice(0, 6)
 
-    return { revNow: rev(cur), revPrev: rev(prev), n: cur.length, rank, daily: [...buckets.values()], status, top, recent: cur.slice(0, 10).map((r) => ({ ...r, org })) }
+    return { revNow: rev(cur), revPrev: rev(prev), n: cur.length, rank, daily: [...buckets.values()], status, top, recent: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 10).map((r) => ({ ...r, org })) }
   }, [live, org])
 
   const d = pct(m.revNow, m.revPrev)
@@ -485,7 +497,7 @@ export function OrgPage({ org }: { org: OrgId }) {
     ['Monthly sales', pesoK(m.revNow), d, 'last 30 days'],
     ['Per day', peso(Math.round(m.revNow / DAYS)), d, 'average'],
     ['Per year', pesoK(m.revNow * 12), d, 'projected'],
-    ['Rank', `#${m.rank} of ${ORG_IDS.length}`, 0, 'by last 30 days'],
+    restricted ? ['Orders', String(m.n), 0, 'last 30 days'] : ['Rank', `#${m.rank} of ${ORG_IDS.length}`, 0, 'by last 30 days'],
   ]
   const warn = live.warnings.filter((w) => w.startsWith(o.name))
 
@@ -493,6 +505,7 @@ export function OrgPage({ org }: { org: OrgId }) {
     <>
       <PageHead title={o.name} />
       {live.loading && <p className="text-sm text-muted mb-3">Loading data…</p>}
+      {live.updatedAt && <p className="text-xs text-muted mb-3">Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s · <button onClick={live.refresh} className="underline">Refresh now</button></p>}
       {warn.map((w) => <p key={w} className="text-sm text-amber-600 mb-1">Could not reach {w}</p>)}
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-4">
         {kpis.map(([l, v, dl, h]) => <Kpi key={l} label={l} value={v} delta={dl} hint={h} goodWhenUp icon={<span className="size-2.5 rounded-full" style={{ background: o.color }} />} />)}
