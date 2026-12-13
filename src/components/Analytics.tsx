@@ -67,7 +67,8 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   let pq = client.from(orgId ? 'products' : 'printhub_products').select('id,name,stock,reorder_level')
   if (orgId) pq = pq.eq('organization_id', orgId)
   const prods = await pq
-  if (prods.error) throw prods.error
+  if (prods.error && !remote) throw prods.error
+  if (prods.error) console.warn(`${ORGS[o].name}: products not shared yet (${prods.error.message})`)
   const top = await client.rpc(orgId ? 'top_products' : 'printhub_top_products', { p_days: days })
   if (top.error) console.warn(`top_products not available for ${ORGS[o].name}:`, top.error.message)
   const topRows = top.error ? [] : ((top.data ?? []) as DbTop[]).filter((t) => !orgId || t.organization_id === orgId)
@@ -334,7 +335,7 @@ function LiveOrdersTable({ rows }: { rows: (DbOrder & { org: OrgId })[] }) {
         <tbody>
           {rows.map((o) => (
             <tr key={o.id} className="hover:bg-soft transition-colors">
-              <td className={`${td} pl-5 tabular-nums font-medium`}>{o.id.slice(0, 8)}</td>
+              <td className={`${td} pl-5 tabular-nums font-medium`}>{/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(o.id) ? o.id.slice(0, 8) : o.id}</td>
               <td className={td}><OrgTag org={o.org} /></td>
               <td className={`${td} capitalize`}>{o.status}</td>
               <td className={`${td} text-right tabular-nums font-medium`}>{peso(Number(o.total))}</td>
