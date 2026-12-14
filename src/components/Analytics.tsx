@@ -23,9 +23,18 @@ const selectCls = 'h-9 rounded-lg bg-card shadow-card px-3 text-sm font-medium'
 type DbOrg = { id: string; name: string }
 type DbOrder = { id: string; total: number; status: string; created_at: string; ready_at: string | null; org?: OrgId }
 type DbProduct = { id: string; name: string; stock: number; reorder_level: number; org?: OrgId }
+type DbInfo = { org: OrgId; source: string; count: number; newest: string | null }
 type DbTop = { name: string; organization_id?: string; qty: number; revenue: number; org?: OrgId }
 
 const DAY = 86400000
+// Which Supabase project each business is read from (from .env), shown in the "Data sources" note
+const envUrls: Record<OrgId, string | undefined> = {
+  snap: import.meta.env.VITE_SNAP_URL,
+  school: import.meta.env.VITE_SCHOOL_URL,
+  sticker: import.meta.env.VITE_STICKER_URL,
+  doc: import.meta.env.VITE_DOC_URL,
+}
+const projectOf = (u?: string) => { try { return new URL(u!).host.replace('.supabase.co', '') } catch { return 'not set' } }
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const dayKey = (d: Date) => d.toLocaleDateString('en-CA')
 const dayLabel = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -54,7 +63,7 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
     const r = await supabase.from('organizations').select('id,name')
     if (r.error) throw r.error
     const hit = ((r.data ?? []) as DbOrg[]).find((x) => [ORGS[o].name, ORGS[o].short].map(norm).includes(norm(x.name)))
-    if (!hit) return { orders: [] as DbOrder[], products: [] as DbProduct[], top: [] as DbTop[] }
+    if (!hit) return { orders: [] as DbOrder[], products: [] as DbProduct[], top: [] as DbTop[], info: { org: o, source: 'main database', count: 0, newest: null } as DbInfo }
     orgId = hit.id
   }
   let orders: DbOrder[] = []
@@ -76,12 +85,13 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
     orders,
     products: ((prods.data ?? []) as unknown as DbProduct[]).map((p) => ({ ...p, org: o })),
     top: topRows.map((t) => ({ ...t, org: o })),
+    info: { org: o, source: remote ? projectOf(envUrls[o]) : 'main database', count: orders.length, newest: orders[0]?.created_at ?? null } as DbInfo,
   }
 }
 
 function useLive(days: number, only?: OrgId[]) {
-  const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[]; updatedAt: Date | null }>({
-    loading: true, error: null, warnings: [], orders: [], products: [], top: [], updatedAt: null,
+  const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[]; sources: DbInfo[]; updatedAt: Date | null }>({
+    loading: true, error: null, warnings: [], orders: [], products: [], top: [], sources: [], updatedAt: null,
   })
   const [tick, setTick] = useState(0)
 
@@ -104,7 +114,7 @@ function useLive(days: number, only?: OrgId[]) {
         catch (e: any) { warnings.push(`${ORGS[o].name}: ${e?.message ?? String(e)}`); return null }
       }))
       const ok = parts.filter((p): p is NonNullable<typeof p> => !!p)
-      if (!off) setS({ loading: false, error: null, warnings, orders: ok.flatMap((p) => p.orders), products: ok.flatMap((p) => p.products), top: ok.flatMap((p) => p.top), updatedAt: new Date() })
+      if (!off) setS({ loading: false, error: null, warnings, orders: ok.flatMap((p) => p.orders), products: ok.flatMap((p) => p.products), top: ok.flatMap((p) => p.top), sources: ok.map((p) => p.info), updatedAt: new Date() })
     })()
     return () => { off = true }
   }, [days, only?.join(','), tick])
@@ -220,6 +230,14 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
 
       {live.loading && <p className="text-sm text-muted mb-3">Loading data from Supabase…</p>}
       {live.updatedAt && <p className="text-xs text-muted mb-3">Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s · <button onClick={live.refresh} className="underline">Refresh now</button></p>}
+      {!lockOrg && live.sources.length > 0 && (
+        <details className="text-xs text-muted mb-3">
+          <summary className="cursor-pointer">Data sources</summary>
+          <ul className="mt-1 space-y-0.5">
+            {live.sources.map((x) => <li key={x.org}>{ORGS[x.org].name}: {x.source} · {x.count} orders loaded · newest {x.newest ? new Date(x.newest).toLocaleString() : 'none'}</li>)}
+          </ul>
+        </details>
+      )}
       {live.error && <p className="text-sm text-red-600 mb-3">Could not load data: {live.error}</p>}
       {live.warnings.map((w) => <p key={w} className="text-sm text-amber-600 mb-1">Could not reach {w}</p>)}
 
