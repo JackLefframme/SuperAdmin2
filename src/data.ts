@@ -1,7 +1,7 @@
 export type OrgId = 'snap' | 'school' | 'sticker' | 'doc'
 
 export const ORGS: Record<OrgId, { name: string; short: string; color: string; prefix: string }> = {
-  snap: { name: 'SnapPrintPH', short: 'SnapPrintPH', color: '#0891B2', prefix: 'SP' },
+  snap: { name: 'Campus Print', short: 'Campus Print', color: '#0891B2', prefix: 'SP' },
   school: { name: 'JHAYCEE CAFE', short: 'JHAYCEE CAFE', color: '#16A34A', prefix: 'SM' },
   sticker: { name: 'MotoGear Hub', short: 'MotoGear Hub', color: '#EA580C', prefix: 'ST' },
   doc: { name: 'OffGrid', short: 'OffGrid', color: '#7C3AED', prefix: 'DP' },

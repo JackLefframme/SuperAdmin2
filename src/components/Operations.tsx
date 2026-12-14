@@ -1,73 +1,140 @@
-import { useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Lock, Pencil, Plus, Search, UserPlus, X, Zap, Check } from 'lucide-react'
-import { AUDIT, INVENTORY, JOBS, MATERIAL_USAGE, MOVEMENTS, ORGS, ORG_IDS, SUPPLIERS, USERS, stockStatus, type Job, type OrgId, type Status } from '../data'
+import { ArrowDownLeft, ArrowUpRight, Lock, Pencil, Plus, RefreshCw, Search, UserPlus, Check } from 'lucide-react'
+import { INVENTORY, MATERIAL_USAGE, MOVEMENTS, ORGS, ORG_IDS, SUPPLIERS, peso, stockStatus, type OrgId } from '../data'
 import { Modal } from './Account'
+import { RefreshRow, useLive, type DbOrder } from './Analytics'
+import { supabase } from '../supabase'
 import { Badge, Card, ChartTip, Empty, OrgTag, PageHead, axis, btnGhost, btnPrimary, td, th } from './ui'
 
-const STAGES: Status[] = ['Pending', 'Designing', 'Printing', 'Ready', 'Completed']
-const STAGE_DOT: Record<string, string> = { Pending: 'bg-slate-400', Designing: 'bg-sky-500', Printing: 'bg-neutral-900 dark:bg-neutral-200', Ready: 'bg-amber-500', Completed: 'bg-emerald-500' }
+const DAY = 86400000
+const ago = (iso: string) => {
+  const m = Math.max(0, Math.round((Date.now() - +new Date(iso)) / 60000))
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d`
+}
 
-export function Queue() {
-  const [jobs, setJobs] = useState<Job[]>(JOBS)
-  const [org, setOrg] = useState<OrgId | 'all'>('all')
-  const [drag, setDrag] = useState<string | null>(null)
-  const move = (code: string, stage: Status) => setJobs((js) => js.map((j) => (j.code === code ? { ...j, stage, inStage: '0m' } : j)))
-  const shown = jobs.filter((j) => org === 'all' || j.org === org)
+/* ---------- Production Queue (live orders, stages differ per business) ---------- */
+
+type Stage = { label: string; dot: string; re: RegExp }
+const DOT = { grey: 'bg-slate-400', sky: 'bg-sky-500', ink: 'bg-neutral-900 dark:bg-neutral-200', amber: 'bg-amber-500', green: 'bg-emerald-500' }
+const DONE = /complete|deliver|done|fulfil|closed/i
+const FIRST = /pend|queue|placed|new/i
+
+// Only the print shop designs and prints, so each business gets its own stages.
+const STAGES: Record<OrgId, Stage[]> = {
+  snap: [
+    { label: 'Pending', dot: DOT.grey, re: FIRST },
+    { label: 'Designing', dot: DOT.sky, re: /design/i },
+    { label: 'Printing', dot: DOT.ink, re: /print|progress|production/i },
+    { label: 'Ready', dot: DOT.amber, re: /ready|pick/i },
+    { label: 'Completed', dot: DOT.green, re: DONE },
+  ],
+  school: [
+    { label: 'Order placed', dot: DOT.grey, re: FIRST },
+    { label: 'Preparing', dot: DOT.sky, re: /prepar|progress|brew|cook|making/i },
+    { label: 'Ready', dot: DOT.amber, re: /ready|serve|pick/i },
+    { label: 'Completed', dot: DOT.green, re: DONE },
+  ],
+  sticker: [
+    { label: 'Pending', dot: DOT.grey, re: FIRST },
+    { label: 'Packing', dot: DOT.sky, re: /pack|progress|process/i },
+    { label: 'Ready', dot: DOT.amber, re: /ready|pick|ship/i },
+    { label: 'Completed', dot: DOT.green, re: DONE },
+  ],
+  doc: [
+    { label: 'Pending', dot: DOT.grey, re: FIRST },
+    { label: 'Processing', dot: DOT.sky, re: /process|progress|pack/i },
+    { label: 'Ready', dot: DOT.amber, re: /ready|pick|ship/i },
+    { label: 'Completed', dot: DOT.green, re: DONE },
+  ],
+}
+const SKIP = /cancel|refund|fail|reject/i
+const QUEUE_DAYS = 14 // open orders from the last 14 days
+const DONE_DAYS = 2 // finished orders stay on the board for 2 days
+
+// Check the last stage first, so "completed" never lands in an earlier column.
+const stageIndex = (org: OrgId, status: string) => {
+  const st = STAGES[org]
+  for (let i = st.length - 1; i > 0; i--) if (st[i].re.test(status)) return i
+  return 0
+}
+
+function Board({ org, orders }: { org: OrgId; orders: DbOrder[] }) {
+  const stages = STAGES[org]
+  const last = stages.length - 1
+  const now = Date.now()
+  const mine = orders
+    .filter((o) => o.org === org && !SKIP.test(o.status))
+    .filter((o) => now - +new Date(o.created_at) < (stageIndex(org, o.status) === last ? DONE_DAYS : QUEUE_DAYS) * DAY)
+    .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
+  return (
+    <div className="flex gap-4 overflow-x-auto pb-4 -mx-4 px-4 snap-x">
+      {stages.map((s, si) => {
+        const col = mine.filter((o) => stageIndex(org, o.status) === si)
+        return (
+          <div key={s.label} className="snap-start shrink-0 w-[272px] rounded-lg bg-soft p-3">
+            <div className="flex items-center justify-between px-1 mb-3">
+              <span className="flex items-center gap-2 text-sm font-semibold"><span className={`size-2 rounded-full ${s.dot}`} />{s.label}</span>
+              <span className="text-sm tabular-nums text-muted">{col.length}</span>
+            </div>
+            <div className="space-y-2.5 min-h-24 max-h-[26rem] overflow-y-auto pr-1">
+              {col.length === 0 && <p className="py-8 text-center text-xs text-muted">No orders</p>}
+              {col.map((o) => (
+                <article key={o.id} className="rounded-lg bg-card shadow-card p-3">
+                  <span className="tabular-nums text-xs font-semibold break-all">{o.id}</span>
+                  <p className="text-sm font-medium mt-1.5">{peso(Number(o.total))}</p>
+                  <div className="mt-2"><OrgTag org={org} /></div>
+                  <p className="mt-2 text-xs text-muted">Placed {ago(o.created_at)} ago · <span className="capitalize">{o.status.replace(/_/g, ' ')}</span></p>
+                </article>
+              ))}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export function Queue({ lockOrg }: { lockOrg?: OrgId }) {
+  const live = useLive(QUEUE_DAYS, lockOrg ? [lockOrg] : undefined)
+  const [org, setOrg] = useState<OrgId | 'all'>(lockOrg ?? 'all')
+  const orgs = lockOrg ? [lockOrg] : org === 'all' ? ORG_IDS : [org]
   return (
     <>
-      <PageHead title="Production Queue" sub="Drag a job to move it to another stage" />
-      <div className="inline-flex flex-wrap rounded-lg bg-card shadow-card p-0.5 mb-5 text-sm">
-        {(['all', ...ORG_IDS] as const).map((o) => (
-          <button key={o} onClick={() => setOrg(o)} className={`h-8 px-3 rounded-md font-medium transition-colors ${org === o ? 'bg-primary text-white' : 'text-muted hover:text-fg'}`}>
-            {o === 'all' ? 'All organizations' : ORGS[o].short}
-          </button>
-        ))}
-      </div>
-      <div className="flex gap-4 overflow-x-auto pb-4 -mx-4 px-4 snap-x">
-        {STAGES.map((s, si) => {
-          const col = shown.filter((j) => j.stage === s)
-          return (
-            <div key={s} onDragOver={(e) => e.preventDefault()} onDrop={() => drag && move(drag, s)} className="snap-start shrink-0 w-[272px] rounded-lg bg-soft p-3">
-              <div className="flex items-center justify-between px-1 mb-3">
-                <span className="flex items-center gap-2 text-sm font-semibold"><span className={`size-2 rounded-full ${STAGE_DOT[s]}`} />{s}</span>
-                <span className="text-sm tabular-nums text-muted">{col.length}</span>
-              </div>
-              <div className="space-y-2.5 min-h-24">
-                {col.length === 0 && <p className="py-8 text-center text-xs text-muted">No jobs</p>}
-                {col.map((j) => (
-                  <article key={j.code} draggable onDragStart={() => setDrag(j.code)} onDragEnd={() => setDrag(null)} className="cursor-grab active:cursor-grabbing rounded-lg bg-card shadow-card p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="tabular-nums text-xs font-semibold">{j.code}</span>
-                      {j.rush && <span className="inline-flex items-center gap-1 text-xs font-medium text-primary"><Zap size={12} />Rush</span>}
-                    </div>
-                    <p className="text-sm font-medium mt-1.5">{j.title}</p>
-                    <div className="mt-2"><OrgTag org={j.org} /></div>
-                    <p className="mt-2 text-xs text-muted">{j.staff} · {j.inStage} in stage · due {j.due}</p>
-                    {si < STAGES.length - 1 && (
-                      <button onClick={() => move(j.code, STAGES[si + 1])} className="mt-2.5 flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
-                        Move to {STAGES[si + 1]} <ChevronRight size={12} />
-                      </button>
-                    )}
-                  </article>
-                ))}
-              </div>
-            </div>
-          )
-        })}
-      </div>
+      <PageHead title="Production Queue" sub="Live orders by stage. Each business has its own stages." />
+      <RefreshRow live={live} />
+      {live.warnings.map((w) => <p key={w} className="text-sm text-amber-600 mb-1">Could not reach {w}</p>)}
+      {!lockOrg && (
+        <div className="inline-flex flex-wrap rounded-lg bg-card shadow-card p-0.5 mb-5 text-sm">
+          {(['all', ...ORG_IDS] as const).map((o) => (
+            <button key={o} onClick={() => setOrg(o)} className={`h-8 px-3 rounded-md font-medium transition-colors ${org === o ? 'bg-primary text-white' : 'text-muted hover:text-fg'}`}>
+              {o === 'all' ? 'All organizations' : ORGS[o].short}
+            </button>
+          ))}
+        </div>
+      )}
+      {orgs.map((o) => (
+        <section key={o} className="mb-6">
+          {orgs.length > 1 && <div className="mb-3"><OrgTag org={o} /></div>}
+          <Board org={o} orders={live.orders} />
+        </section>
+      ))}
+      <p className="text-xs text-muted">Stages follow each business's order status. Moving orders between stages is done in each business's own system.</p>
     </>
   )
 }
 
-export function Inventory() {
+export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: boolean }) {
   const [q, setQ] = useState('')
-  const items = INVENTORY.filter((i) => i.item.toLowerCase().includes(q.toLowerCase()) || i.sku.toLowerCase().includes(q.toLowerCase()))
+  const all = INVENTORY.filter((i) => !lockOrg || i.org === lockOrg)
+  const items = all.filter((i) => i.item.toLowerCase().includes(q.toLowerCase()) || i.sku.toLowerCase().includes(q.toLowerCase()))
   return (
     <>
-      <PageHead title="Inventory & Suppliers" action={<button className={btnPrimary}><Plus size={15} /> New purchase order</button>} />
+      <PageHead title="Inventory & Suppliers" action={readOnly ? undefined : <button className={btnPrimary}><Plus size={15} /> New purchase order</button>} />
       <div className="grid gap-4 grid-cols-1 xl:grid-cols-5 mb-4">
-        <Card title="Stock items" sub={`${INVENTORY.length} SKUs tracked`} className="xl:col-span-3"
+        <Card title="Stock items" sub={`${all.length} SKUs tracked`} className="xl:col-span-3"
           action={<label className="flex items-center gap-2 h-8 rounded-lg bg-soft px-2.5 text-sm bg-card"><Search size={14} className="text-muted" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search item or SKU" className="bg-transparent outline-none w-32 sm:w-40" /></label>}>
           {items.length ? (
             <div className="overflow-x-auto -mx-5">
@@ -133,125 +200,181 @@ export function Inventory() {
   )
 }
 
-export function Users() {
-  const [users, setUsers] = useState(USERS)
-  const [role, setRole] = useState('All')
-  const [edit, setEdit] = useState<number | null>(null)
+/* ---------- Users & Roles (real accounts from Supabase) ---------- */
+
+type Role = 'super_admin' | 'org_admin' | 'viewer'
+type Person = { id: string; name: string | null; email: string; role: Role; org: string | null; last_sign_in: string | null; created_at: string }
+const ROLE_LABEL: Record<Role, string> = { super_admin: 'Super Admin', org_admin: 'Org Admin', viewer: 'Viewer' }
+const ROLE_KEYS = Object.keys(ROLE_LABEL) as Role[]
+
+const orgLabel = (n: string | null) => {
+  if (!n) return 'All organizations'
+  const k = ORG_IDS.find((o) => [ORGS[o].name, ...(o === 'snap' ? ['SnapPrintPH', 'Campus Print'] : [])].some((x) => x.toLowerCase() === n.toLowerCase()))
+  return k ? ORGS[k].name : n
+}
+const initialsOf = (p: Person) => (p.name ?? p.email).split(/[ @.]/).filter(Boolean).map((x) => x[0]).slice(0, 2).join('').toUpperCase()
+
+function PersonModal({ person, meEmail, onClose, onSaved }: { person: Person | null; meEmail?: string; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(person?.name ?? '')
+  const [email, setEmail] = useState(person?.email ?? '')
+  const [role, setRole] = useState<Role>(person?.role ?? 'org_admin')
+  const [orgKey, setOrgKey] = useState<OrgId>(ORG_IDS.find((o) => orgLabel(person?.org ?? null) === ORGS[o].name) ?? ORG_IDS[0])
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const self = !!person && !!meEmail && person.email.toLowerCase() === meEmail.toLowerCase()
+  const input = 'w-full h-10 rounded-lg bg-soft px-3 text-sm'
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr(null)
+    const { error } = await supabase.rpc('assign_role', { p_email: email.trim(), p_name: name.trim(), p_role: role, p_org: role === 'org_admin' ? ORGS[orgKey].name : null })
+    setBusy(false)
+    if (error) setErr(error.message)
+    else onSaved()
+  }
+  const remove = async () => {
+    if (!person || !window.confirm(`Remove access for ${person.name ?? person.email}? Their login stays, but they will see "No access yet".`)) return
+    setBusy(true)
+    const { error } = await supabase.from('profiles').delete().eq('id', person.id)
+    setBusy(false)
+    if (error) setErr(error.message)
+    else onSaved()
+  }
+
+  return (
+    <form onSubmit={save}>
+      <Modal title={person ? `Edit ${person.name ?? person.email}` : 'Add person'} onClose={onClose}
+        footer={<><button type="button" onClick={onClose} className={btnGhost}>Cancel</button><button type="submit" disabled={busy} className={btnPrimary}><Check size={15} /> {busy ? 'Saving…' : 'Save'}</button></>}>
+        {!person && <p className="text-xs text-muted mb-4">Create the login first in Supabase under Authentication → Users → Add user (tick Auto Confirm). Then enter the same email here to give it a role.</p>}
+        <div className="grid sm:grid-cols-2 gap-3 mb-4">
+          <label><span className="block text-xs font-semibold mb-1.5">Full name</span><input required value={name} onChange={(e) => setName(e.target.value)} className={input} /></label>
+          <label><span className="block text-xs font-semibold mb-1.5">Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} readOnly={!!person} className={`${input} ${person ? 'opacity-60' : ''}`} /></label>
+        </div>
+        <label className="block text-xs font-semibold mb-1.5">Role</label>
+        <select value={role} onChange={(e) => setRole(e.target.value as Role)} disabled={self} className={`${input} mb-4`}>{ROLE_KEYS.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select>
+        {role === 'org_admin' && (
+          <>
+            <label className="block text-xs font-semibold mb-1.5">Organization</label>
+            <select value={orgKey} onChange={(e) => setOrgKey(e.target.value as OrgId)} disabled={self} className={`${input} mb-4`}>{ORG_IDS.map((o) => <option key={o} value={o}>{ORGS[o].name}</option>)}</select>
+          </>
+        )}
+        {self && <p className="text-xs text-muted mb-3">You can't change your own role. Another Super Admin can do it.</p>}
+        {err && <p className="text-sm text-primary mb-3">{err}</p>}
+        {person && !self && <button type="button" onClick={remove} disabled={busy} className="text-xs font-semibold text-rose-600 hover:underline">Remove access</button>}
+      </Modal>
+    </form>
+  )
+}
+
+export function Users({ meEmail }: { meEmail?: string }) {
+  const [people, setPeople] = useState<Person[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<'people' | 'roles'>('people')
-  const [invite, setInvite] = useState(false)
-  const [members, setMembers] = useState<{ org: string; role: string }[]>([])
+  const [role, setRole] = useState('All')
   const [uq, setUq] = useState('')
   const [uorg, setUorg] = useState('All')
   const [ust, setUst] = useState('All')
-  const shown = users.map((u, i) => ({ ...u, i })).filter((u) => (role === 'All' || u.role === role) && (uorg === 'All' || u.org === uorg) && (ust === 'All' || u.status === ust) && (u.name + u.email).toLowerCase().includes(uq.toLowerCase()))
+  const [modal, setModal] = useState<{ person: Person | null } | null>(null)
+
+  const load = async () => {
+    setLoading(true)
+    const { data, error } = await supabase.rpc('list_people')
+    if (error) setError(error.message)
+    else { setPeople((data ?? []) as Person[]); setError(null) }
+    setLoading(false)
+  }
+  useEffect(() => { load() }, [])
+
+  const status = (p: Person) => (p.last_sign_in ? 'Active' : 'Invited')
+  const shown = people.filter((p) =>
+    (role === 'All' || ROLE_LABEL[p.role] === role) &&
+    (uorg === 'All' || orgLabel(p.org) === uorg) &&
+    (ust === 'All' || status(p) === ust) &&
+    ((p.name ?? '') + p.email).toLowerCase().includes(uq.toLowerCase()))
+  const recent = [...people].filter((p) => p.last_sign_in).sort((a, b) => +new Date(b.last_sign_in!) - +new Date(a.last_sign_in!)).slice(0, 6)
   const sel = 'h-9 rounded-lg bg-soft px-2 text-sm'
-  const editing = edit !== null ? users[edit] : null
+
   return (
     <>
-      <PageHead title="Users & Roles" action={<button onClick={() => { setMembers([]); setInvite(true) }} className={btnPrimary}><UserPlus size={15} /> Invite person</button>} />
+      <PageHead title="Users & Roles" action={
+        <div className="flex items-center gap-2">
+          <button onClick={load} disabled={loading} className={`${btnGhost} inline-flex items-center gap-1.5`}><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh</button>
+          <button onClick={() => setModal({ person: null })} className={btnPrimary}><UserPlus size={15} /> Add person</button>
+        </div>} />
       <div className="inline-flex rounded-lg bg-card shadow-card p-0.5 mb-4 text-sm">
-        {([['people', 'People', users.length], ['roles', 'Roles & access', null]] as const).map(([k, l, n]) => (
-          <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-md font-medium ${tab === k ? 'bg-primary text-white' : 'text-muted hover:text-fg'}`}>
-            {l}{n !== null && ` ${n}`}
-          </button>
+        {([['people', 'People', people.length], ['roles', 'Roles & access', null]] as const).map(([k, l, n]) => (
+          <button key={k} onClick={() => setTab(k)} className={`h-8 px-3 rounded-md font-medium ${tab === k ? 'bg-primary text-white' : 'text-muted hover:text-fg'}`}>{l}{n !== null && ` ${n}`}</button>
         ))}
       </div>
+      {error && <p className="text-sm text-primary mb-3">Could not load people: {error}. If the page says the function does not exist, run the Users & Roles SQL in Supabase.</p>}
       {tab === 'roles' && <RolesAccess />}
       <div className={`grid gap-4 grid-cols-1 xl:grid-cols-3 ${tab === 'roles' ? 'hidden' : ''}`}>
-        <Card title="People" sub={`${users.length} accounts`} className="xl:col-span-2"
-          action={<div className="flex rounded-lg bg-soft p-0.5 text-xs">{['All', 'Super Admin', 'Staff', 'Customer'].map((r) => <button key={r} onClick={() => setRole(r)} className={`px-2.5 h-7 rounded-md font-semibold ${role === r ? 'bg-primary text-white' : 'text-muted'}`}>{r}</button>)}</div>}>
+        <Card title="People" sub={`${people.length} accounts`} className="xl:col-span-2"
+          action={<div className="flex rounded-lg bg-soft p-0.5 text-xs">{['All', ...ROLE_KEYS.map((r) => ROLE_LABEL[r])].map((r) => <button key={r} onClick={() => setRole(r)} className={`px-2.5 h-7 rounded-md font-semibold ${role === r ? 'bg-primary text-white' : 'text-muted'}`}>{r}</button>)}</div>}>
           <div className="flex flex-wrap gap-2 mb-4">
             <label className="flex-1 min-w-48 flex items-center gap-2 h-9 rounded-lg bg-soft px-2.5 text-sm"><Search size={14} className="text-muted" /><input value={uq} onChange={(e) => setUq(e.target.value)} placeholder="Search by name or email…" className="bg-transparent outline-none flex-1 min-w-0" /></label>
-            <select value={uorg} onChange={(e) => setUorg(e.target.value)} className={sel}><option value="All">All organizations</option>{['All organizations', ...ORG_IDS.map((o) => ORGS[o].name)].map((o) => <option key={o} value={o}>{o === 'All organizations' ? 'Group-wide' : o}</option>)}</select>
-            <select value={ust} onChange={(e) => setUst(e.target.value)} className={sel}><option value="All">All statuses</option><option>Active</option><option>Invited</option><option>Suspended</option></select>
+            <select value={uorg} onChange={(e) => setUorg(e.target.value)} className={sel}><option value="All">All organizations</option><option value="All organizations">Group-wide</option>{ORG_IDS.map((o) => <option key={o} value={ORGS[o].name}>{ORGS[o].name}</option>)}</select>
+            <select value={ust} onChange={(e) => setUst(e.target.value)} className={sel}><option value="All">All statuses</option><option value="Active">Active</option><option value="Invited">Not signed in yet</option></select>
           </div>
-          {shown.length === 0 ? <Empty title="No people match these filters" body="Clear the search or pick a different organization or status." /> : (
-          <div className="overflow-x-auto -mx-5">
-            <table className="w-full text-sm">
-              <thead><tr>{['Name', 'Organization', 'Role', 'Status', 'Last active', ''].map((h, i) => <th key={i} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
-              <tbody>{shown.map((u) => (
-                <tr key={u.email} className="hover:bg-soft">
-                  <td className={`${td} pl-5`}><div className="flex items-center gap-2.5"><span className="size-8 rounded-full bg-soft grid place-items-center text-xs font-bold">{u.name.split(' ').map((n) => n[0]).join('')}</span><div><div className="font-medium">{u.name}</div><div className="text-xs text-muted">{u.email}</div></div></div></td>
-                  <td className={`${td} text-muted`}>{u.org}</td>
-                  <td className={td}><span className={u.role === 'Super Admin' ? 'font-medium text-primary' : ''}>{u.role}</span></td>
-                  <td className={td}><Badge s={u.status} /></td>
-                  <td className={`${td} text-xs text-muted`}>{u.last}</td>
-                  <td className={`${td} pr-5`}><button onClick={() => setEdit(u.i)} className={`${btnGhost} !px-2 !py-1 !text-xs`}><Pencil size={12} /> Manage</button></td>
-                </tr>))}
-              </tbody>
-            </table>
-          </div>
+          {loading && !people.length ? <p className="text-sm text-muted py-6">Loading accounts…</p> : shown.length === 0 ? <Empty title="No people match these filters" body="Clear the search, or add a person with the button above." /> : (
+            <div className="overflow-x-auto -mx-5">
+              <table className="w-full text-sm">
+                <thead><tr>{['Name', 'Organization', 'Role', 'Status', 'Last active', ''].map((h, i) => <th key={i} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
+                <tbody>{shown.map((p) => (
+                  <tr key={p.id} className="hover:bg-soft">
+                    <td className={`${td} pl-5`}><div className="flex items-center gap-2.5"><span className="size-8 rounded-full bg-soft grid place-items-center text-xs font-bold">{initialsOf(p)}</span><div><div className="font-medium">{p.name ?? p.email}</div><div className="text-xs text-muted">{p.email}</div></div></div></td>
+                    <td className={`${td} text-muted`}>{orgLabel(p.org)}</td>
+                    <td className={td}><span className={p.role === 'super_admin' ? 'font-medium text-primary' : ''}>{ROLE_LABEL[p.role]}</span></td>
+                    <td className={td}><Badge s={status(p)} /></td>
+                    <td className={`${td} text-xs text-muted`}>{p.last_sign_in ? `${ago(p.last_sign_in)} ago` : '—'}</td>
+                    <td className={`${td} pr-5`}><button onClick={() => setModal({ person: p })} className={`${btnGhost} !px-2 !py-1 !text-xs`}><Pencil size={12} /> Manage</button></td>
+                  </tr>))}
+                </tbody>
+              </table>
+            </div>
           )}
         </Card>
-        <Card title="Audit log">
-          <ol className="space-y-4">
-            {AUDIT.map((a, i) => (
-              <li key={i}>
-                <p className="text-sm"><span className="font-semibold">{a.who}</span> <span className="text-muted">{a.action.toLowerCase()}</span></p>
-                <p className="text-xs mt-0.5 break-words">{a.target}</p>
-                <p className="text-xs text-muted mt-0.5">{a.t}</p>
-              </li>
-            ))}
-          </ol>
+        <Card title="Recent sign-ins">
+          {recent.length === 0 ? <p className="text-sm text-muted">No sign-ins yet.</p> : (
+            <ol className="space-y-4">
+              {recent.map((p) => (
+                <li key={p.id}>
+                  <p className="text-sm"><span className="font-semibold">{p.name ?? p.email}</span> <span className="text-muted">signed in</span></p>
+                  <p className="text-xs mt-0.5">{ROLE_LABEL[p.role]} · {orgLabel(p.org)}</p>
+                  <p className="text-xs text-muted mt-0.5">{new Date(p.last_sign_in!).toLocaleString()}</p>
+                </li>
+              ))}
+            </ol>
+          )}
         </Card>
       </div>
-      {invite && (
-        <form onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); const m = members[0]; setUsers([...users, { name: String(f.get('name')), email: String(f.get('email')), org: m ? (members.length > 1 ? `${members.length} organizations` : m.org) : 'All organizations', role: String(f.get('role')) === 'none' ? (m?.role ?? 'Staff') : String(f.get('role')), status: 'Invited', last: '—' }]); setInvite(false); setTab('people') }}>
-          <Modal title="Invite person" onClose={() => setInvite(false)} footer={<><button type="button" onClick={() => setInvite(false)} className={btnGhost}>Cancel</button><button type="submit" className={btnPrimary}><Check size={15} /> Send invitation</button></>}>
-            <div className="grid sm:grid-cols-2 gap-3 mb-4">
-              <label><span className="block text-xs font-semibold mb-1.5">Full name</span><input required name="name" placeholder="e.g. Elena Cruz" className="w-full h-10 rounded-lg bg-soft px-3 text-sm" /></label>
-              <label><span className="block text-xs font-semibold mb-1.5">Email address</span><input required type="email" name="email" placeholder="name@printhub.ph" className="w-full h-10 rounded-lg bg-soft px-3 text-sm" /></label>
-            </div>
-            <label className="block text-xs font-semibold mb-1.5">Group role</label>
-            <select name="role" className="w-full h-10 rounded-lg bg-soft px-3 text-sm mb-4"><option value="none">No group role (organization access only)</option><option>Super Admin</option></select>
-            <p className="text-xs font-semibold mb-1.5">Organization memberships</p>
-            {members.length === 0 ? <p className="text-xs text-muted mb-3">No organization memberships yet.</p> : (
-              <ul className="mb-3 space-y-1.5">{members.map((m, i) => <li key={i} className="flex items-center justify-between text-sm rounded-lg bg-soft px-3 py-2"><span>{m.org} · <span className="text-muted">{m.role}</span></span><button type="button" onClick={() => setMembers(members.filter((_, j) => j !== i))} className="text-muted"><X size={14} /></button></li>)}</ul>
-            )}
-            <div className="flex gap-2">
-              <select id="inv-org" className="flex-1 min-w-0 h-9 rounded-lg bg-soft px-2 text-sm">{ORG_IDS.map((o) => <option key={o}>{ORGS[o].name}</option>)}</select>
-              <select id="inv-role" className="h-9 rounded-lg bg-soft px-2 text-sm"><option>Staff</option><option>Customer</option></select>
-              <button type="button" onClick={() => { const o = (document.getElementById('inv-org') as HTMLSelectElement).value; const r = (document.getElementById('inv-role') as HTMLSelectElement).value; if (!members.some((m) => m.org === o)) setMembers([...members, { org: o, role: r }]) }} className={`${btnGhost} !py-1.5`}><Plus size={14} /> Add</button>
-            </div>
-          </Modal>
-        </form>
-      )}
-      {editing && edit !== null && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" onClick={() => setEdit(null)}>
-          <form onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); const fd = new FormData(e.currentTarget); setUsers(users.map((u, i) => (i === edit ? { ...u, role: String(fd.get('role')), status: String(fd.get('status')) } : u))); setEdit(null) }} className="w-full max-w-md bg-card rounded-lg shadow-card p-6">
-            <div className="flex items-center justify-between mb-4"><h3 className="font-semibold">Edit {editing.name}</h3><button type="button" onClick={() => setEdit(null)} className="text-muted"><X size={18} /></button></div>
-            <label className="block text-xs font-semibold text-muted mb-1">Role</label>
-            <select name="role" defaultValue={editing.role} className="w-full h-10 rounded-lg bg-soft px-3 mb-3">{['Super Admin', 'Staff', 'Customer'].map((r) => <option key={r}>{r}</option>)}</select>
-            <label className="block text-xs font-semibold text-muted mb-1">Status</label>
-            <select name="status" defaultValue={editing.status} className="w-full h-10 rounded-lg bg-soft px-3 mb-5">{['Active', 'Invited', 'Suspended'].map((r) => <option key={r}>{r}</option>)}</select>
-            <div className="flex justify-end gap-2"><button type="button" onClick={() => setEdit(null)} className={btnGhost}>Cancel</button><button className={btnPrimary}>Save changes</button></div>
-          </form>
-        </div>
-      )}
+      {modal && <PersonModal person={modal.person} meEmail={meEmail} onClose={() => setModal(null)} onSaved={() => { setModal(null); load() }} />}
     </>
   )
 }
 
 function RolesAccess() {
   const rows = [
-    ['Overview & org analytics', 'View · Export', 'Own org only', 'No access'],
-    ['Production Queue', 'View · Move · Assign', 'View · Move', 'Track own orders'],
-    ['Inventory & Suppliers', 'View · Change · Create PO', 'View · Log movement', 'No access'],
-    ['Users & Roles', 'View · Change · Remove', 'No access', 'No access'],
+    ['Overview & organization pages', 'All organizations', 'Own organization only', 'All organizations · read-only'],
+    ['Production Queue', 'All organizations', 'Own organization only', 'All organizations · view only'],
+    ['Inventory & Suppliers', 'All organizations · create PO', 'Own organization only', 'All organizations · view only'],
+    ['Users & Roles', 'Add · change · remove', 'No access', 'No access'],
     ['Settings', 'View · Change', 'No access', 'No access'],
   ]
   const rules = [
-    ['No self-demotion', "You can't change your own role or suspend your own account. Another Super Admin does it."],
-    ['At least 2 active Super Admins', 'Demoting or suspending a Super Admin is blocked if fewer than 2 would remain.'],
-    ['Super Admin does not inherit staff duties', 'Working inside an organization queue needs an explicit Staff membership there.'],
-    ['Staff belong to one organization', 'Staff see data only for the organization they are assigned to.'],
+    ['No self-demotion', "You can't change your own role or remove your own access. Another Super Admin does it."],
+    ['Accounts are created by a Super Admin', 'There is no public sign-up. A Super Admin creates each login in Supabase, then gives it a role here.'],
+    ['Org Admins see one business', 'They only see the organization they are assigned to.'],
+    ['Viewers can look, not change', 'They see every organization but have no editing buttons.'],
   ]
   return (
     <div className="grid gap-4 grid-cols-1 xl:grid-cols-3">
       <Card title="Role permissions" className="xl:col-span-2">
         <div className="overflow-x-auto -mx-5">
           <table className="w-full text-sm">
-            <thead><tr>{['Page', 'Super Admin', 'Staff', 'Customer'].map((h, i) => <th key={h} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
+            <thead><tr>{['Page', 'Super Admin', 'Org Admin', 'Viewer'].map((h, i) => <th key={h} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
             <tbody>{rows.map(([p, ...r]) => (
               <tr key={p}><td className={`${td} pl-5 font-medium`}>{p}</td>{r.map((c, i) => <td key={i} className={`${td} text-xs ${c === 'No access' ? 'text-muted' : ''}`}>{c !== 'No access' && <Check size={12} className="inline mr-1 text-emerald-600" />}{c}</td>)}</tr>
             ))}</tbody>

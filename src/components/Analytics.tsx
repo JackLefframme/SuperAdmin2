@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { Banknote, Clock, PackageX, ShoppingBag, Plus, Check } from 'lucide-react'
+import { Banknote, Clock, PackageX, ShoppingBag, Plus, Check, RefreshCw } from 'lucide-react'
 import { ORDERS, ORGS, ORG_IDS, SALES, TOP_PRODUCTS, peso, pesoK, revenueSeries, stockStatus, type OrgId } from '../data'
 import { Badge, Card, ChartTip, Empty, Kpi, OrgTag, PageHead, axis, btnGhost, btnPrimary, td, th } from './ui'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -21,7 +21,7 @@ const selectCls = 'h-9 rounded-lg bg-card shadow-card px-3 text-sm font-medium'
 /* ---------- Supabase data ---------- */
 
 type DbOrg = { id: string; name: string }
-type DbOrder = { id: string; total: number; status: string; created_at: string; ready_at: string | null; org?: OrgId }
+export type DbOrder = { id: string; total: number; status: string; created_at: string; ready_at: string | null; org?: OrgId }
 type DbProduct = { id: string; name: string; stock: number; reorder_level: number; org?: OrgId }
 type DbInfo = { org: OrgId; source: string; count: number; newest: string | null }
 type DbTop = { name: string; organization_id?: string; qty: number; revenue: number; org?: OrgId }
@@ -62,7 +62,7 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   if (!remote) {
     const r = await supabase.from('organizations').select('id,name')
     if (r.error) throw r.error
-    const hit = ((r.data ?? []) as DbOrg[]).find((x) => [ORGS[o].name, ORGS[o].short].map(norm).includes(norm(x.name)))
+    const hit = ((r.data ?? []) as DbOrg[]).find((x) => [ORGS[o].name, ORGS[o].short, ...(o === 'snap' ? ['SnapPrintPH', 'Campus Print'] : [])].map(norm).includes(norm(x.name)))
     if (!hit) return { orders: [] as DbOrder[], products: [] as DbProduct[], top: [] as DbTop[], info: { org: o, source: 'main database', count: 0, newest: null } as DbInfo }
     orgId = hit.id
   }
@@ -89,11 +89,12 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   }
 }
 
-function useLive(days: number, only?: OrgId[]) {
+export function useLive(days: number, only?: OrgId[]) {
   const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[]; sources: DbInfo[]; updatedAt: Date | null }>({
     loading: true, error: null, warnings: [], orders: [], products: [], top: [], sources: [], updatedAt: null,
   })
   const [tick, setTick] = useState(0)
+  const [busy, setBusy] = useState(false)
 
   // Re-fetch every 30 seconds, and again whenever the browser tab becomes visible
   useEffect(() => {
@@ -106,6 +107,7 @@ function useLive(days: number, only?: OrgId[]) {
   useEffect(() => {
     let off = false
     setS((p) => ({ ...p, error: null }))
+    setBusy(true)
     ;(async () => {
       const since = new Date(Date.now() - days * 2 * DAY).toISOString()
       const warnings: string[] = []
@@ -115,11 +117,23 @@ function useLive(days: number, only?: OrgId[]) {
       }))
       const ok = parts.filter((p): p is NonNullable<typeof p> => !!p)
       if (!off) setS({ loading: false, error: null, warnings, orders: ok.flatMap((p) => p.orders), products: ok.flatMap((p) => p.products), top: ok.flatMap((p) => p.top), sources: ok.map((p) => p.info), updatedAt: new Date() })
+      if (!off) setBusy(false)
     })()
     return () => { off = true }
   }, [days, only?.join(','), tick])
 
-  return useMemo(() => ({ ...s, refresh: () => setTick((t) => t + 1) }), [s])
+  return useMemo(() => ({ ...s, busy, refresh: () => setTick((t) => t + 1) }), [s, busy])
+}
+
+export function RefreshRow({ live }: { live: { busy: boolean; updatedAt: Date | null; refresh: () => void } }) {
+  return (
+    <div className="flex items-center gap-3 mb-3 text-xs text-muted">
+      <button onClick={live.refresh} disabled={live.busy} className={`${btnGhost} !text-xs inline-flex items-center gap-1.5`}>
+        <RefreshCw size={14} className={live.busy ? 'animate-spin' : ''} /> Refresh
+      </button>
+      {live.updatedAt && <span>Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s</span>}
+    </div>
+  )
 }
 
 /* ---------- Filters ---------- */
@@ -168,6 +182,7 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
   const isRev = f.metric === 'revenue'
   const live = useLive(f.days, lockOrg ? [lockOrg] : undefined)
   const [po, setPo] = useState<string[]>([])
+  const [showAll, setShowAll] = useState(false)
 
   const m = useMemo(() => {
     const now = Date.now()
@@ -209,6 +224,7 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       cur: stat(cur), prev: stat(prev),
       revSeries: [...revBuckets.values()], cntSeries: [...cntBuckets.values()],
       low, recent: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 8).map((r) => ({ ...r, org: r.org! })),
+      recentAll: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 100).map((r) => ({ ...r, org: r.org! })),
       top: live.top.filter((t) => orgs.includes(t.org!)).map((t) => ({ name: t.name, org: t.org!, revenue: Number(t.revenue), qty: Number(t.qty) })),
     }
   }, [live, f.days, f.org, lockOrg])
@@ -219,7 +235,9 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
   const short = isRev ? pesoK : (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v))
   const label = isRev ? 'Revenue' : 'Sales'
   const low = m.low
-  const products = m.top.map((p) => ({ ...p, value: isRev ? p.revenue : p.qty })).sort((a, b) => b.value - a.value).slice(0, 8)
+  const products = m.top.map((p) => ({ ...p, value: p.qty })).sort((a, b) => b.value - a.value).slice(0, 8)
+  const unitsFmt = (v: number) => `${Math.round(v).toLocaleString()} sold`
+  const listH = Math.max(products.length * 34 + 20, 260) // top-selling chart and low-stock list share this height
   const avgNow = m.cur.rev / Math.max(m.cur.n, 1)
   const avgPrev = m.prev.rev / Math.max(m.prev.n, 1)
 
@@ -229,7 +247,7 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       <FilterBar f={f} setF={setF} lockOrg={lockOrg} />
 
       {live.loading && <p className="text-sm text-muted mb-3">Loading data from Supabase…</p>}
-      {live.updatedAt && <p className="text-xs text-muted mb-3">Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s · <button onClick={live.refresh} className="underline">Refresh now</button></p>}
+      <RefreshRow live={live} />
       {!lockOrg && live.sources.length > 0 && (
         <details className="text-xs text-muted mb-3">
           <summary className="cursor-pointer">Data sources</summary>
@@ -290,15 +308,15 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       </div>
 
       <div className="grid gap-4 grid-cols-1 lg:grid-cols-5 mb-4">
-        <Card title="Top-selling products & services" sub={isRev ? 'By revenue' : 'By number of sales'} className="lg:col-span-3">
+        <Card title="Top-selling products & services" sub="By sales" className="lg:col-span-3">
           {products.length ? (
-            <div style={{ height: products.length * 34 + 20 }}>
+            <div style={{ height: listH }}>
               <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 1, height: 1 }}>
                 <BarChart data={products} layout="vertical" margin={{ left: 0, right: 16 }}>
                   <XAxis type="number" hide />
                   <YAxis type="category" dataKey="name" width={170} tick={{ ...axis, fill: 'var(--fg)' }} tickLine={false} axisLine={false} />
-                  <Tooltip cursor={{ fill: 'var(--soft)' }} content={<ChartTip fmt={fmt} />} />
-                  <Bar dataKey="value" name={label} radius={[0, 6, 6, 0]} barSize={16}>
+                  <Tooltip cursor={{ fill: 'var(--soft)' }} content={<ChartTip fmt={unitsFmt} />} />
+                  <Bar dataKey="value" name="Sales" radius={[0, 6, 6, 0]} barSize={16}>
                     {products.map((p) => <Cell key={p.name} fill={ORGS[p.org].color} />)}
                   </Bar>
                 </BarChart>
@@ -308,7 +326,7 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
         </Card>
         <Card title="Low-stock alerts" sub="At or below reorder level" className="lg:col-span-2">
           {low.length ? (
-            <ul className="space-y-5">
+            <ul className="space-y-5 overflow-y-auto pr-1" style={{ maxHeight: listH }}>
               {low.map((i) => {
                 const s = stockStatus(i as any)
                 const done = po.includes(i.sku)
@@ -337,8 +355,10 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       {/* NOTE: still sample data (the SALES estimates in ../data) */}
       <SalesTable orgs={orgs} />
 
-      <Card title="Recent orders" action={<button className={btnGhost}>View all</button>}>
-        <LiveOrdersTable rows={m.recent} />
+      <Card title="Recent orders" sub={showAll ? `Latest ${m.recentAll.length} orders in this period` : undefined} action={<button onClick={() => setShowAll(!showAll)} className={btnGhost}>{showAll ? 'Show less' : 'View all'}</button>}>
+        <div className={showAll ? 'max-h-[30rem] overflow-y-auto' : ''}>
+          <LiveOrdersTable rows={showAll ? m.recentAll : m.recent} />
+        </div>
       </Card>
     </>
   )
@@ -477,6 +497,7 @@ export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean 
   const o = ORGS[org]
   const DAYS = 30
   const live = useLive(DAYS, restricted ? [org] : undefined)
+  const [showAll, setShowAll] = useState(false)
 
   const m = useMemo(() => {
     const now = Date.now()
@@ -508,7 +529,7 @@ export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean 
 
     const top = live.top.filter((t) => t.org === org).map((t) => ({ name: t.name, v: Number(t.revenue) })).sort((a, b) => b.v - a.v).slice(0, 6)
 
-    return { revNow: rev(cur), revPrev: rev(prev), n: cur.length, rank, daily: [...buckets.values()], status, top, recent: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 10).map((r) => ({ ...r, org })) }
+    return { revNow: rev(cur), revPrev: rev(prev), n: cur.length, rank, daily: [...buckets.values()], status, top, recent: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 10).map((r) => ({ ...r, org })), recentAll: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 100).map((r) => ({ ...r, org })) }
   }, [live, org])
 
   const d = pct(m.revNow, m.revPrev)
@@ -524,7 +545,7 @@ export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean 
     <>
       <PageHead title={o.name} />
       {live.loading && <p className="text-sm text-muted mb-3">Loading data…</p>}
-      {live.updatedAt && <p className="text-xs text-muted mb-3">Updated {live.updatedAt.toLocaleTimeString()} · refreshes every 30 s · <button onClick={live.refresh} className="underline">Refresh now</button></p>}
+      <RefreshRow live={live} />
       {warn.map((w) => <p key={w} className="text-sm text-amber-600 mb-1">Could not reach {w}</p>)}
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-4">
         {kpis.map(([l, v, dl, h]) => <Kpi key={l} label={l} value={v} delta={dl} hint={h} goodWhenUp icon={<span className="size-2.5 rounded-full" style={{ background: o.color }} />} />)}
@@ -544,7 +565,11 @@ export function OrgPage({ org, restricted }: { org: OrgId; restricted?: boolean 
             : <Empty title="No orders yet" body="Orders from the last 30 days will appear here." />}
         </Card>
       </div>
-      <Card title="Recent orders"><LiveOrdersTable rows={m.recent} /></Card>
+      <Card title="Recent orders" sub={showAll ? `Latest ${m.recentAll.length} orders in the last 30 days` : undefined} action={<button onClick={() => setShowAll(!showAll)} className={btnGhost}>{showAll ? 'Show less' : 'View all'}</button>}>
+        <div className={showAll ? 'max-h-[30rem] overflow-y-auto' : ''}>
+          <LiveOrdersTable rows={showAll ? m.recentAll : m.recent} />
+        </div>
+      </Card>
     </>
   )
 }

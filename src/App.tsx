@@ -1,12 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Bell, Boxes, KanbanSquare, LayoutGrid, Menu, Moon, Printer, Search, Settings as Cog, Sun, Users as UsersIcon, X } from 'lucide-react'
 import { ORGS, ORG_IDS, type OrgId } from './data'
-import { Login, ProfileMenu, initials } from './components/Account'
+import { Login, ProfileMenu, ProfilePage, initials } from './components/Account'
 import { useAuth, NoAccess, Splash } from './auth'
 import { Overview, OrgPage, type Filter } from './components/Analytics'
 import { Inventory, Queue, Settings, Users } from './components/Operations'
 
-type Page = 'overview' | OrgId | 'queue' | 'inventory' | 'users' | 'settings'
+type Page = 'overview' | OrgId | 'queue' | 'inventory' | 'users' | 'settings' | 'profile'
 
 const NAV: { group: string; items: { id: Page; label: string; icon?: ReactNode; dot?: string; badge?: string }[] }[] = [
   { group: 'Analytics', items: [{ id: 'overview', label: 'Overview', icon: <LayoutGrid size={17} /> }] },
@@ -14,7 +14,7 @@ const NAV: { group: string; items: { id: Page; label: string; icon?: ReactNode; 
   {
     group: 'Operations',
     items: [
-      { id: 'queue', label: 'Production Queue', icon: <KanbanSquare size={17} />, badge: '9' },
+      { id: 'queue', label: 'Production Queue', icon: <KanbanSquare size={17} /> },
       { id: 'inventory', label: 'Inventory & Suppliers', icon: <Boxes size={17} /> },
       { id: 'users', label: 'Users & Roles', icon: <UsersIcon size={17} /> },
       { id: 'settings', label: 'Settings', icon: <Cog size={17} /> },
@@ -23,10 +23,10 @@ const NAV: { group: string; items: { id: Page; label: string; icon?: ReactNode; 
 ]
 
 const ALERTS = [
-  { id: 1, tag: 'MotoGear Hub · Stock', color: ORGS.sticker.color, text: 'Tarpaulin Roll 10oz 4ft is critical — 2 rolls left, 6 jobs queued.', time: '12 min ago', read: false },
-  { id: 2, tag: 'SnapPrintPH · Production', color: ORGS.snap.color, text: 'SP123462 · rush job is still unassigned and due today 3 PM.', time: '25 min ago', read: false },
-  { id: 4, tag: 'JHAYCEE CAFE · PO', color: ORGS.school.color, text: 'PO-2026-0412 · BannerPro Manila. Expected 2 days ago, still not delivered.', time: '1 day ago', read: false },
-  { id: 5, tag: 'OffGrid · Users', color: ORGS.doc.color, text: 'Carla Diaz has not accepted her staff invitation (sent 3 days ago).', time: '1 day ago', read: true },
+  { id: 1, tag: `${ORGS.sticker.name} · Stock`, color: ORGS.sticker.color, text: 'Tarpaulin Roll 10oz 4ft is critical — 2 rolls left, 6 jobs queued.', time: '12 min ago', read: false },
+  { id: 2, tag: `${ORGS.snap.name} · Production`, color: ORGS.snap.color, text: 'SP123462 · rush job is still unassigned and due today 3 PM.', time: '25 min ago', read: false },
+  { id: 4, tag: `${ORGS.school.name} · PO`, color: ORGS.school.color, text: 'PO-2026-0412 · BannerPro Manila. Expected 2 days ago, still not delivered.', time: '1 day ago', read: false },
+  { id: 5, tag: `${ORGS.doc.name} · Users`, color: ORGS.doc.color, text: 'Carla Diaz has not accepted her staff invitation (sent 3 days ago).', time: '1 day ago', read: true },
 ]
 
 export default function App() {
@@ -44,7 +44,13 @@ export default function App() {
   if (auth.loading) return <Splash>Loading…</Splash>
   if (!auth.session) return <Login />
   if (!me) return <NoAccess error={auth.error} onSignOut={auth.signOut} />
-  const unread = alerts.filter((a) => !a.read).length
+  const myOrg = me.orgKey ?? null // set for org admins; they only see their own business
+  const isViewer = me.role === 'Viewer' // sees everything, changes nothing
+  const nav = myOrg || isViewer
+    ? NAV.map((g) => ({ ...g, items: g.items.filter((it) => ((ORG_IDS as string[]).includes(it.id) ? !myOrg || it.id === myOrg : !['users', 'settings'].includes(it.id))) }))
+    : NAV
+  const shown = myOrg ? alerts.filter((a) => a.tag.startsWith(ORGS[myOrg].name)) : alerts
+  const unread = shown.filter((a) => !a.read).length
 
   const go = (p: Page) => { setPage(p); setOpen(false); window.scrollTo({ top: 0 }) }
 
@@ -60,7 +66,7 @@ export default function App() {
           <button className="lg:hidden text-side-muted" onClick={() => setOpen(false)} aria-label="Close menu"><X size={20} /></button>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {NAV.map((g) => (
+          {nav.map((g) => (
             <div key={g.group}>
               <p className="px-3 mb-1.5 text-xs text-side-muted">{g.group}</p>
               {g.items.map((it) => (
@@ -73,10 +79,10 @@ export default function App() {
             </div>
           ))}
         </nav>
-        <div className="m-3 p-3 rounded-xl bg-side-deep flex items-center gap-3">
+        <button onClick={() => go('profile')} aria-label="Open my profile" className={`m-3 p-3 rounded-xl flex items-center gap-3 text-left transition-colors ${page === 'profile' ? 'bg-side-line' : 'bg-side-deep hover:bg-side-line'}`}>
           <span className="size-9 rounded-full bg-side-line grid place-items-center text-sm font-bold">{initials(me.name)}</span>
           <div className="min-w-0"><p className="text-sm font-semibold truncate">{me.name}</p><p className="text-xs text-side-muted">{me.role}</p></div>
-        </div>
+        </button>
       </aside>
 
       <div className="min-w-0">
@@ -87,6 +93,7 @@ export default function App() {
             <input placeholder="Search orders, customers, SKUs…" className="bg-transparent outline-none flex-1 min-w-0" />
           </label>
           <div className="flex items-center gap-1 ml-auto">
+            {isViewer && <span className="mr-2 hidden sm:inline rounded-full bg-soft px-3 py-1 text-xs font-semibold text-muted">View only</span>}
             <button onClick={() => setDark(!dark)} className="p-2.5 rounded-lg hover:bg-card text-muted hover:text-fg" aria-label="Toggle theme">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
             <div className="relative">
               <button onClick={() => setNotif(!notif)} className="relative p-2.5 rounded-lg hover:bg-card text-muted hover:text-fg" aria-label={`Notifications, ${unread} unread`}><Bell size={18} />{unread > 0 && <span className="absolute top-2 right-2 size-2 rounded-full bg-primary" />}</button>
@@ -97,8 +104,8 @@ export default function App() {
                     <button onClick={() => setAlerts(alerts.map((x) => ({ ...x, read: true })))} className="text-xs font-semibold text-primary">Mark all read</button>
                   </div>
                   <div className="max-h-96 overflow-y-auto pb-2">
-                    {alerts.length === 0 && <p className="text-center text-xs text-muted py-10">You're all caught up.</p>}
-                    {alerts.map((x) => (
+                    {shown.length === 0 && <p className="text-center text-xs text-muted py-10">You're all caught up.</p>}
+                    {shown.map((x) => (
                       <div key={x.id} className="relative px-4 py-3 hover:bg-soft">
                         <p className="text-xs font-medium flex items-center gap-1.5" style={{ color: x.color }}>{!x.read && <span className="size-1.5 rounded-full bg-primary" />}{x.tag}</p>
                         <p className="mt-1 pr-5">{x.text}</p>
@@ -110,16 +117,17 @@ export default function App() {
                 </div>
               )}
             </div>
-            <ProfileMenu me={me} setMe={(m) => setEdits({ name: m.name })} onSignOut={auth.signOut} />
+            <ProfileMenu me={me} setMe={(m) => setEdits({ name: m.name })} onSignOut={auth.signOut} onProfile={() => go('profile')} />
           </div>
         </header>
         <main className="p-4 md:p-6 xl:p-8 max-w-[1500px]">
-          {page === 'overview' && <Overview f={f} setF={setF} />}
-          {(ORG_IDS as string[]).includes(page) && <OrgPage key={page} org={page as OrgId} />}
-          {page === 'queue' && <Queue />}
-          {page === 'inventory' && <Inventory />}
-          {page === 'users' && <Users />}
-          {page === 'settings' && <Settings />}
+          {page === 'overview' && <Overview f={f} setF={setF} lockOrg={myOrg ?? undefined} name={me.name} readOnly={isViewer} />}
+          {(ORG_IDS as string[]).includes(page) && (!myOrg || page === myOrg) && <OrgPage key={page} org={page as OrgId} restricted={!!myOrg} />}
+          {page === 'queue' && <Queue lockOrg={myOrg ?? undefined} />}
+          {page === 'inventory' && <Inventory lockOrg={myOrg ?? undefined} readOnly={isViewer} />}
+          {page === 'users' && !myOrg && !isViewer && <Users meEmail={me.email} />}
+          {page === 'settings' && !myOrg && !isViewer && <Settings />}
+          {page === 'profile' && <ProfilePage me={me} onSignOut={auth.signOut} />}
         </main>
       </div>
     </div>

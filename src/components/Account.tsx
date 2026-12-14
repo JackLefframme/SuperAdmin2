@@ -1,10 +1,29 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowRight, Check, Eye, EyeOff, Loader2, Lock, LogOut, Mail, Printer, Settings, User, X } from 'lucide-react'
-import { ORGS, ORG_IDS } from '../data'
-import { btnGhost, btnPrimary } from './ui'
+import { ORGS, ORG_IDS, type OrgId } from '../data'
+import { Card, PageHead, btnGhost, btnPrimary } from './ui'
 import { supabase } from '../supabase'
 
-export type Me = { name: string; email: string; role: string; org?: string; last?: string }
+export type Me = { name: string; email: string; role: string; org?: string; orgKey?: OrgId; last?: string }
+
+export function ProfilePage({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+  const rows: [string, string][] = [['Role', me.role], ['Organization', me.org ?? '—'], ['Email', me.email], ['Last sign-in', me.last ?? '—']]
+  return (
+    <>
+      <PageHead title="My Profile" />
+      <Card title="Account" className="max-w-xl">
+        <div className="flex items-center gap-4 mb-5">
+          <span className="size-14 rounded-full bg-primary text-white grid place-items-center text-lg font-bold">{initials(me.name)}</span>
+          <div><p className="font-semibold text-lg">{me.name}</p><p className="text-sm text-muted">{me.role}</p></div>
+        </div>
+        <dl className="text-sm space-y-3">
+          {rows.map(([k, v]) => <div key={k} className="flex justify-between gap-4"><dt className="text-muted">{k}</dt><dd className="font-medium text-right break-all">{v}</dd></div>)}
+        </dl>
+        <button onClick={onSignOut} className={`${btnGhost} mt-6 !text-rose-600`}>Sign out</button>
+      </Card>
+    </>
+  )
+}
 
 export const initials = (n: string) => n.split(' ').map((p) => p[0]).slice(0, 2).join('')
 
@@ -23,7 +42,7 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
   )
 }
 
-export function ProfileMenu({ me, setMe, onSignOut }: { me: Me; setMe: (m: Me) => void; onSignOut: () => void }) {
+export function ProfileMenu({ me, setMe, onSignOut, onProfile }: { me: Me; setMe: (m: Me) => void; onSignOut: () => void; onProfile?: () => void }) {
   const [open, setOpen] = useState(false)
   const [modal, setModal] = useState<'profile' | 'account' | null>(null)
   const pick = (m: typeof modal) => { setModal(m); setOpen(false) }
@@ -35,7 +54,7 @@ export function ProfileMenu({ me, setMe, onSignOut }: { me: Me; setMe: (m: Me) =
       </button>
       {open && (
         <div className="absolute right-0 mt-2 w-52 bg-card rounded-lg shadow-card py-1 text-sm z-30">
-          <button onClick={() => pick('profile')} className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-soft"><User size={15} /> My Profile</button>
+          <button onClick={() => { if (onProfile) { setOpen(false); onProfile() } else pick('profile') }} className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-soft"><User size={15} /> My Profile</button>
           <button onClick={() => pick('account')} className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-soft"><Settings size={15} /> Account Settings</button>
           <button onClick={() => { setOpen(false); onSignOut() }} className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-soft text-rose-600"><LogOut size={15} /> Sign Out</button>
         </div>
@@ -106,7 +125,7 @@ export function Login() {
           <Printer size={20} className="text-primary" />
           <span className="font-semibold">PrintHub Solutions</span>
         </div>
-        <h1 className="font-serif text-5xl font-bold leading-[1.1] px-12 pt-16 pb-12 max-w-xl">Every press, every shop, one view</h1>
+        <h1 className="font-serif text-5xl font-bold leading-[1.1] px-12 pt-16 pb-12 max-w-xl">Every shop, every sale, one view</h1>
         <div className="relative flex-1 min-h-0">
           <img src={LOGIN_PHOTO} alt="Ink rollers on an industrial printing press" className="absolute inset-0 size-full object-cover grayscale" />
         </div>

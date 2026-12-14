@@ -1,13 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from './supabase'
+import { ORGS, ORG_IDS } from './data'
 import { btnPrimary } from './components/ui'
 import type { Me } from './components/Account'
 
 type Profile = {
   id: string
   full_name: string | null
-  role: 'super_admin' | 'org_admin'
+  role: 'super_admin' | 'org_admin' | 'viewer'
   organization_id: string | null
   org_name: string | null
 }
@@ -53,13 +54,19 @@ export function useAuth() {
     return () => { off = true }
   }, [uid])
 
+  // Which of the four businesses this account belongs to (org admins only)
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const orgKey = profile?.org_name ? ORG_IDS.find((o) => [ORGS[o].name, ...(o === 'snap' ? ['SnapPrintPH', 'Campus Print'] : [])].some((n) => norm(n) === norm(profile.org_name!))) : undefined
+  const unlinked = !!profile && profile.role === 'org_admin' && !orgKey
+
   const me: Me | null =
-    session && profile
+    session && profile && !unlinked
       ? {
           name: profile.full_name ?? session.user.email ?? 'User',
           email: session.user.email ?? '',
-          role: profile.role === 'super_admin' ? 'Super Admin' : 'Org Admin',
-          org: profile.role === 'super_admin' ? 'All organizations' : profile.org_name ?? undefined,
+          role: profile.role === 'super_admin' ? 'Super Admin' : profile.role === 'viewer' ? 'Viewer' : 'Org Admin',
+          org: profile.role !== 'org_admin' ? 'All organizations' : profile.org_name ?? undefined,
+          orgKey: profile.role === 'org_admin' ? orgKey : undefined,
           last: session.user.last_sign_in_at ? new Date(session.user.last_sign_in_at).toLocaleString() : undefined,
         }
       : null
@@ -68,7 +75,7 @@ export function useAuth() {
     loading: !sessionReady || (!!session && !profileReady),
     session,
     me,
-    error,
+    error: unlinked ? 'This account is not linked to one of the four businesses. Ask the super admin to fix it.' : error,
     signOut: async () => { await supabase.auth.signOut() },
   }
 }
