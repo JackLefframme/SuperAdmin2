@@ -1,15 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Bell, Boxes, KanbanSquare, LayoutGrid, Menu, Moon, Printer, Search, Settings as Cog, Sun, Users as UsersIcon, X } from 'lucide-react'
+import { Bell, Boxes, KanbanSquare, LayoutGrid, Menu, Moon, Printer, Search, Settings as Cog, Sun, Users as UsersIcon, X, Layers } from 'lucide-react'
 import { ORGS, ORG_IDS, type OrgId } from './data'
 import { Login, ProfileMenu, ProfilePage, initials } from './components/Account'
 import { useAuth, NoAccess, Splash } from './auth'
 import { Overview, OrgPage, type Filter } from './components/Analytics'
 import { Inventory, Queue, Settings, Users } from './components/Operations'
+import { Olap } from './components/Olap'
 
-type Page = 'overview' | OrgId | 'queue' | 'inventory' | 'users' | 'settings' | 'profile'
+type Page = 'overview' | OrgId | 'queue' | 'inventory' | 'users' | 'settings' | 'profile' | 'olap'
 
 const NAV: { group: string; items: { id: Page; label: string; icon?: ReactNode; dot?: string; badge?: string }[] }[] = [
-  { group: 'Analytics', items: [{ id: 'overview', label: 'Overview', icon: <LayoutGrid size={17} /> }] },
+  { group: 'Analytics', items: [{ id: 'overview', label: 'Overview', icon: <LayoutGrid size={17} /> }, { id: 'olap', label: 'Analytics (OLAP)', icon: <Layers size={17} /> }] },
   { group: 'Organizations', items: ORG_IDS.map((o) => ({ id: o, label: ORGS[o].name, dot: ORGS[o].color })) },
   {
     group: 'Operations',
@@ -123,6 +124,7 @@ export default function App() {
         <main className="p-4 md:p-6 xl:p-8 max-w-[1500px]">
           {page === 'overview' && <Overview f={f} setF={setF} lockOrg={myOrg ?? undefined} name={me.name} readOnly={isViewer} />}
           {(ORG_IDS as string[]).includes(page) && (!myOrg || page === myOrg) && <OrgPage key={page} org={page as OrgId} restricted={!!myOrg} />}
+          {page === 'olap' && <Olap lockOrg={myOrg ?? undefined} />}
           {page === 'queue' && <Queue lockOrg={myOrg ?? undefined} />}
           {page === 'inventory' && <Inventory lockOrg={myOrg ?? undefined} readOnly={isViewer} />}
           {page === 'users' && !myOrg && !isViewer && <Users meEmail={me.email} />}
