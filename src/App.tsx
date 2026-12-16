@@ -10,7 +10,7 @@ import { Olap } from './components/Olap'
 type Page = 'overview' | OrgId | 'queue' | 'inventory' | 'users' | 'settings' | 'profile' | 'olap'
 
 const NAV: { group: string; items: { id: Page; label: string; icon?: ReactNode; dot?: string; badge?: string }[] }[] = [
-  { group: 'Analytics', items: [{ id: 'overview', label: 'Overview', icon: <LayoutGrid size={17} /> }, { id: 'olap', label: 'Analytics (OLAP)', icon: <Layers size={17} /> }] },
+  { group: 'Analytics', items: [{ id: 'overview', label: 'Overview', icon: <LayoutGrid size={17} /> }, { id: 'olap', label: 'Analytics', icon: <Layers size={17} /> }] },
   { group: 'Organizations', items: ORG_IDS.map((o) => ({ id: o, label: ORGS[o].name, dot: ORGS[o].color })) },
   {
     group: 'Operations',
