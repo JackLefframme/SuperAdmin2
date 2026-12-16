@@ -7,7 +7,22 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabase, orgClients } from '../supabase'
 
 export type Metric = 'revenue' | 'sales'
-export type Filter = { org: OrgId | 'all'; days: number; metric: Metric }
+export type Filter = { org: OrgId | 'all'; days: number; metric: Metric; mode?: 'all' | 'custom'; from?: string; to?: string }
+
+const ymd = (d: Date) => d.toLocaleDateString('en-CA')
+const parseDay = (s: string) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d) }
+
+// Turns the filter into a start and end time. end is exclusive.
+function rangeOf(f: Filter, now: number) {
+  if (f.mode === 'all') return { start: 0, end: Infinity }
+  if (f.mode === 'custom' && f.from && f.to) {
+    const [a, b] = [f.from, f.to].sort()
+    const end = parseDay(b)
+    end.setDate(end.getDate() + 1) // include the whole last day
+    return { start: +parseDay(a), end: +end }
+  }
+  return { start: now - f.days * 86400000, end: Infinity }
+}
 
 const grid = <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" vertical={false} />
 
@@ -55,7 +70,7 @@ async function fetchOrders(client: SupabaseClient, sinceISO: string, orgId: stri
 }
 
 // Loads one organization: from its own Supabase project if it is set in .env, otherwise from your main database.
-async function loadOrg(o: OrgId, days: number, sinceISO: string) {
+async function loadOrg(o: OrgId, topDays: number, sinceISO: string) {
   const remote = orgClients[o]
   const client = remote ?? supabase
   let orgId: string | null = null
@@ -78,7 +93,7 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   const prods = await pq
   if (prods.error && !remote) throw prods.error
   if (prods.error) console.warn(`${ORGS[o].name}: products not shared yet (${prods.error.message})`)
-  const top = await client.rpc(orgId ? 'top_products' : 'printhub_top_products', { p_days: days })
+  const top = await client.rpc(orgId ? 'top_products' : 'printhub_top_products', { p_days: topDays })
   if (top.error) console.warn(`top_products not available for ${ORGS[o].name}:`, top.error.message)
   const topRows = top.error ? [] : ((top.data ?? []) as DbTop[]).filter((t) => !orgId || t.organization_id === orgId)
   return {
@@ -89,7 +104,7 @@ async function loadOrg(o: OrgId, days: number, sinceISO: string) {
   }
 }
 
-export function useLive(days: number, only?: OrgId[]) {
+export function useLive(days: number, only?: OrgId[], from?: number) {
   const [s, setS] = useState<{ loading: boolean; error: string | null; warnings: string[]; orders: DbOrder[]; products: DbProduct[]; top: DbTop[]; sources: DbInfo[]; updatedAt: Date | null }>({
     loading: true, error: null, warnings: [], orders: [], products: [], top: [], sources: [], updatedAt: null,
   })
@@ -109,10 +124,11 @@ export function useLive(days: number, only?: OrgId[]) {
     setS((p) => ({ ...p, error: null }))
     setBusy(true)
     ;(async () => {
-      const since = new Date(Date.now() - days * 2 * DAY).toISOString()
+      const since = new Date(from ?? Date.now() - days * 2 * DAY).toISOString()
+      const topDays = from === undefined ? days : Math.min(36500, Math.ceil((Date.now() - from) / DAY))
       const warnings: string[] = []
       const parts = await Promise.all((only ?? ORG_IDS).map(async (o) => {
-        try { return await loadOrg(o, days, since) }
+        try { return await loadOrg(o, topDays, since) }
         catch (e: any) { warnings.push(`${ORGS[o].name}: ${e?.message ?? String(e)}`); return null }
       }))
       const ok = parts.filter((p): p is NonNullable<typeof p> => !!p)
@@ -120,7 +136,7 @@ export function useLive(days: number, only?: OrgId[]) {
       if (!off) setBusy(false)
     })()
     return () => { off = true }
-  }, [days, only?.join(','), tick])
+  }, [days, from, only?.join(','), tick])
 
   return useMemo(() => ({ ...s, busy, refresh: () => setTick((t) => t + 1) }), [s, busy])
 }
@@ -139,7 +155,6 @@ export function RefreshRow({ live }: { live: { busy: boolean; updatedAt: Date | 
 /* ---------- Filters ---------- */
 
 export function FilterBar({ f, setF, lockOrg }: { f: Filter; setF: (f: Filter) => void; lockOrg?: OrgId }) {
-  const [custom, setCustom] = useState(false)
   return (
     <div className="flex flex-wrap items-center gap-2 mb-5">
       <select value={lockOrg ?? f.org} disabled={!!lockOrg} onChange={(e) => setF({ ...f, org: e.target.value as Filter['org'] })} className={selectCls} aria-label="Organization">
@@ -147,28 +162,30 @@ export function FilterBar({ f, setF, lockOrg }: { f: Filter; setF: (f: Filter) =
         {(lockOrg ? [lockOrg] : ORG_IDS).map((o) => <option key={o} value={o}>{ORGS[o].name}</option>)}
       </select>
       <select
-        value={custom ? 'custom' : String(f.days)}
+        value={f.mode ?? String(f.days)}
         onChange={(e) => {
           const v = e.target.value
-          if (v === 'custom') setCustom(true)
-          else { setCustom(false); setF({ ...f, days: Number(v) }) }
+          if (v === 'all') setF({ ...f, mode: 'all' })
+          else if (v === 'custom') { const t = new Date(); setF({ ...f, mode: 'custom', from: f.from ?? ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 29)), to: f.to ?? ymd(t) }) }
+          else setF({ ...f, mode: undefined, days: Number(v) })
         }}
         className={selectCls}
         aria-label="Date range"
       >
         <option value="7">Last 7 days</option>
         <option value="30">Last 30 days</option>
+        <option value="all">All time</option>
         <option value="custom">Custom range</option>
       </select>
       <select value={f.metric} onChange={(e) => setF({ ...f, metric: e.target.value as Metric })} className={selectCls} aria-label="Metric">
         <option value="revenue">Revenue</option>
         <option value="sales">Sales</option>
       </select>
-      {custom && (
+      {f.mode === 'custom' && (
         <div className="flex items-center gap-2 text-sm">
-          <input type="date" defaultValue="2026-09-01" className="h-9 rounded-lg bg-card shadow-card px-2" />
+          <input type="date" value={f.from} onChange={(e) => e.target.value && setF({ ...f, from: e.target.value })} aria-label="Start date" className="h-9 rounded-lg bg-card shadow-card px-2" />
           <span className="text-muted">to</span>
-          <input type="date" defaultValue="2026-10-04" onChange={() => setF({ ...f, days: 34 })} className="h-9 rounded-lg bg-card shadow-card px-2" />
+          <input type="date" value={f.to} onChange={(e) => e.target.value && setF({ ...f, to: e.target.value })} aria-label="End date" className="h-9 rounded-lg bg-card shadow-card px-2" />
         </div>
       )}
     </div>
@@ -180,16 +197,22 @@ export function FilterBar({ f, setF, lockOrg }: { f: Filter; setF: (f: Filter) =
 export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF: (f: Filter) => void; lockOrg?: OrgId; name?: string; readOnly?: boolean }) {
   const orgs = lockOrg ? [lockOrg] : f.org === 'all' ? ORG_IDS : [f.org]
   const isRev = f.metric === 'revenue'
-  const live = useLive(f.days, lockOrg ? [lockOrg] : undefined)
+  const from = useMemo(() => {
+    if (!f.mode) return undefined
+    if (f.mode === 'all') return 0
+    const r = rangeOf(f, 0)
+    return r.start - (r.end - r.start) // also load the previous period, for the % change
+  }, [f.mode, f.from, f.to])
+  const live = useLive(f.days, lockOrg ? [lockOrg] : undefined, from)
   const [po, setPo] = useState<string[]>([])
   const [showAll, setShowAll] = useState(false)
 
   const m = useMemo(() => {
     const now = Date.now()
-    const start = now - f.days * DAY
-    const prevStart = now - f.days * 2 * DAY
+    const { start, end } = rangeOf(f, now)
+    const prevStart = start - (Math.min(end, now) - start)
     const mine = live.orders.filter((r) => orgs.includes(r.org!))
-    const cur = mine.filter((r) => +new Date(r.created_at) >= start)
+    const cur = mine.filter((r) => { const t = +new Date(r.created_at); return t >= start && t < end })
     const prev = mine.filter((r) => { const t = +new Date(r.created_at); return t >= prevStart && t < start })
 
     const stat = (rows: DbOrder[]) => {
@@ -205,8 +228,16 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
     const zero = () => Object.fromEntries(ORG_IDS.map((o) => [o, 0]))
     const revBuckets = new Map<string, any>()
     const cntBuckets = new Map<string, any>()
-    for (let i = f.days - 1; i >= 0; i--) {
-      const d = new Date(now - i * DAY)
+    let first = new Date(now - (f.days - 1) * DAY), last = new Date(now)
+    if (f.mode === 'custom') { first = new Date(start); last = new Date(end - 1) }
+    if (f.mode === 'all') {
+      const times = cur.map((r) => +new Date(r.created_at))
+      first = new Date(times.reduce((a, b) => Math.min(a, b), now))
+      last = new Date(times.reduce((a, b) => Math.max(a, b), now))
+    }
+    first.setHours(12, 0, 0, 0)
+    last.setHours(12, 0, 0, 0)
+    for (const d = first; d <= last; d.setDate(d.getDate() + 1)) {
       revBuckets.set(dayKey(d), { date: dayLabel(d), ...zero() })
       cntBuckets.set(dayKey(d), { date: dayLabel(d), ...zero() })
     }
@@ -227,8 +258,10 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       recentAll: [...cur].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)).slice(0, 100).map((r) => ({ ...r, org: r.org! })),
       top: live.top.filter((t) => orgs.includes(t.org!)).map((t) => ({ name: t.name, org: t.org!, revenue: Number(t.revenue), qty: Number(t.qty) })),
     }
-  }, [live, f.days, f.org, lockOrg])
+  }, [live, f.days, f.mode, f.from, f.to, f.org, lockOrg])
 
+  const period = f.mode === 'all' ? 'all time' : f.mode === 'custom' ? `${f.from} to ${f.to}` : `last ${f.days} days`
+  const compare = f.mode === 'all' ? 'all time' : f.mode === 'custom' ? 'vs previous period' : `vs prior ${f.days} days`
   const series = isRev ? m.revSeries : m.cntSeries
   const byOrg = orgs.map((o) => ({ name: ORGS[o].short, org: o, value: series.reduce((s: number, r: any) => s + (r[o] as number), 0) }))
   const fmt = isRev ? peso : count
@@ -262,12 +295,12 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-4">
         {isRev ? (
           <>
-            <Kpi label="Total revenue" value={pesoK(m.cur.rev)} delta={pct(m.cur.rev, m.prev.rev)} hint={`vs prior ${f.days} days`} icon={<Banknote size={16} />} />
+            <Kpi label="Total revenue" value={pesoK(m.cur.rev)} delta={pct(m.cur.rev, m.prev.rev)} hint={compare} icon={<Banknote size={16} />} />
             <Kpi label="Total sales" value={m.cur.n.toLocaleString()} delta={pct(m.cur.n, m.prev.n)} hint="transactions" icon={<ShoppingBag size={16} />} />
           </>
         ) : (
           <>
-            <Kpi label="Total sales" value={m.cur.n.toLocaleString()} delta={pct(m.cur.n, m.prev.n)} hint={`vs prior ${f.days} days`} icon={<ShoppingBag size={16} />} />
+            <Kpi label="Total sales" value={m.cur.n.toLocaleString()} delta={pct(m.cur.n, m.prev.n)} hint={compare} icon={<ShoppingBag size={16} />} />
             <Kpi label="Avg sale value" value={peso(Math.round(avgNow))} delta={pct(avgNow, avgPrev)} hint="per transaction" icon={<Banknote size={16} />} />
           </>
         )}
@@ -276,7 +309,7 @@ export function Overview({ f, setF, lockOrg, name, readOnly }: { f: Filter; setF
       </div>
 
       <div className="grid gap-4 grid-cols-1 xl:grid-cols-3 mb-4">
-        <Card title={`${label} trend`} sub={`Daily ${label.toLowerCase()} · last ${f.days} days`} className="xl:col-span-2">
+        <Card title={`${label} trend`} sub={`Daily ${label.toLowerCase()} · ${period}`} className="xl:col-span-2">
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 1, height: 1 }}>
               <LineChart data={series} margin={{ left: -8, right: 8 }}>
