@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowDownLeft, ArrowUpRight, Lock, Pencil, Plus, RefreshCw, Search, UserPlus, Check } from 'lucide-react'
-import { INVENTORY, MATERIAL_USAGE, MOVEMENTS, ORGS, ORG_IDS, SUPPLIERS, peso, stockStatus, type OrgId } from '../data'
+import { MATERIAL_USAGE, MOVEMENTS, ORGS, ORG_IDS, peso, stockStatus, type OrgId } from '../data'
 import { Modal } from './Account'
 import { RefreshRow, useLive, type DbOrder } from './Analytics'
-import { supabase } from '../supabase'
+import { supabase, orgClients } from '../supabase'
 import { Badge, Card, ChartTip, Empty, OrgTag, PageHead, axis, btnGhost, btnPrimary, td, th } from './ui'
 
 const DAY = 86400000
@@ -126,23 +126,94 @@ export function Queue({ lockOrg }: { lockOrg?: OrgId }) {
   )
 }
 
+/* ---------- Inventory & Suppliers (live from each business's database) ---------- */
+
+type StockRow = { key: string; org: OrgId; item: string; sku: string; qty: number; reorder: number; unit: string }
+type SupplierRow = { key: string; org: OrgId; name: string; items: string }
+
+async function readAll(client: typeof supabase, table: string, orgId: string | null) {
+  const rows: any[] = []
+  for (let from = 0; ; from += 1000) {
+    let q = client.from(table).select('*')
+    if (orgId) q = q.eq('organization_id', orgId)
+    const { data, error } = await q.order('id').range(from, from + 999)
+    if (error) throw error
+    rows.push(...(data ?? []))
+    if (!data || data.length < 1000) return rows
+  }
+}
+
+// A business with its own Supabase project is read from its printhub_* views,
+// otherwise from the main database, filtered by its organization_id.
+async function loadInventory(orgs: OrgId[]) {
+  const stock: StockRow[] = [], suppliers: SupplierRow[] = [], problems: string[] = []
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '')
+  await Promise.all(orgs.map(async (o) => {
+    const remote = orgClients[o]
+    const client = remote ?? supabase
+    let orgId: string | null = null
+    if (!remote) {
+      const r = await supabase.from('organizations').select('id,name')
+      if (r.error) { problems.push(`${ORGS[o].name}: ${r.error.message}`); return }
+      const names = [ORGS[o].name, ...(o === 'snap' ? ['SnapPrintPH'] : [])].map(norm)
+      const hit = (r.data ?? []).find((x: any) => names.includes(norm(x.name)))
+      if (!hit) { problems.push(`${ORGS[o].name}: not found in the organizations table`); return }
+      orgId = hit.id
+    }
+    const prefix = remote ? 'printhub_' : ''
+    await Promise.all([
+      readAll(client, prefix + 'products', orgId).then((rows) => {
+        stock.push(...rows.map((p) => ({ key: `${o}:${p.id}`, org: o, item: String(p.name ?? 'Unnamed item'), sku: String(p.sku ?? p.id), qty: Number(p.stock ?? 0), reorder: Number(p.reorder_level ?? 0), unit: String(p.unit ?? '') })))
+      }).catch((e) => { problems.push(`${ORGS[o].name} stock: ${e?.message ?? e}`) }),
+      readAll(client, prefix + 'suppliers', orgId).then((rows) => {
+        suppliers.push(...rows.map((x) => ({ key: `${o}:${x.id}`, org: o, name: String(x.name ?? 'Unnamed supplier'), items: String(x.items ?? '') })))
+      }).catch((e) => { problems.push(`${ORGS[o].name} suppliers: ${e?.message ?? e}`) }),
+    ])
+  }))
+  stock.sort((a, b) => ORG_IDS.indexOf(a.org) - ORG_IDS.indexOf(b.org) || a.item.localeCompare(b.item))
+  suppliers.sort((a, b) => ORG_IDS.indexOf(a.org) - ORG_IDS.indexOf(b.org) || a.name.localeCompare(b.name))
+  return { stock, suppliers, problems: problems.sort() }
+}
+
 export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: boolean }) {
   const [q, setQ] = useState('')
-  const all = INVENTORY.filter((i) => !lockOrg || i.org === lockOrg)
+  const [data, setData] = useState<Awaited<ReturnType<typeof loadInventory>> | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 30000)
+    return () => clearInterval(id)
+  }, [])
+  useEffect(() => {
+    let off = false
+    setBusy(true)
+    loadInventory(lockOrg ? [lockOrg] : ORG_IDS).then((d) => {
+      if (off) return
+      setData(d); setUpdatedAt(new Date()); setBusy(false)
+    })
+    return () => { off = true }
+  }, [lockOrg, tick])
+
+  const all = data?.stock ?? []
+  const suppliers = data?.suppliers ?? []
   const items = all.filter((i) => i.item.toLowerCase().includes(q.toLowerCase()) || i.sku.toLowerCase().includes(q.toLowerCase()))
   return (
     <>
       <PageHead title="Inventory & Suppliers" action={readOnly ? undefined : <button className={btnPrimary}><Plus size={15} /> New purchase order</button>} />
-      <div className="grid gap-4 grid-cols-1 xl:grid-cols-5 mb-4">
-        <Card title="Stock items" sub={`${all.length} SKUs tracked`} className="xl:col-span-3"
+      <RefreshRow live={{ busy, updatedAt, refresh: () => setTick((t) => t + 1) }} />
+      {data?.problems.map((p) => <p key={p} className="text-sm text-amber-600 mb-1">Could not load {p}</p>)}
+      <div className="grid gap-4 grid-cols-1 xl:grid-cols-5 mb-4 mt-3">
+        <Card title="Stock items" sub={`${all.length} items tracked`} className="xl:col-span-3"
           action={<label className="flex items-center gap-2 h-8 rounded-lg bg-soft px-2.5 text-sm bg-card"><Search size={14} className="text-muted" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search item or SKU" className="bg-transparent outline-none w-32 sm:w-40" /></label>}>
-          {items.length ? (
-            <div className="overflow-x-auto -mx-5">
+          {!data ? <p className="text-sm text-muted py-6">Loading stock…</p> : items.length ? (
+            <div className="overflow-auto -mx-5 max-h-[34rem]">
               <table className="w-full text-sm">
                 <thead><tr>{['Item', 'Org', 'Stock', 'Reorder', 'Status'].map((h, i) => <th key={h} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
                 <tbody>{items.map((i) => (
-                  <tr key={i.sku} className="hover:bg-soft">
-                    <td className={`${td} pl-5`}><div className="font-medium">{i.item}</div><div className="tabular-nums text-xs text-muted">{i.sku}</div></td>
+                  <tr key={i.key} className="hover:bg-soft">
+                    <td className={`${td} pl-5`}><div className="font-medium">{i.item}</div><div className="tabular-nums text-xs text-muted">{/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(i.sku) ? i.sku.slice(0, 8) : i.sku}</div></td>
                     <td className={td}><OrgTag org={i.org} /></td>
                     <td className={`${td} tabular-nums`}>{i.qty} <span className="text-muted text-xs">{i.unit}</span></td>
                     <td className={`${td} tabular-nums text-muted`}>{i.reorder}</td>
@@ -151,9 +222,9 @@ export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: b
                 </tbody>
               </table>
             </div>
-          ) : <Empty title={`No items match “${q}”`} body="Check the spelling or search by SKU, e.g. PAP-4R-GL." />}
+          ) : q ? <Empty title={`No items match “${q}”`} body="Check the spelling or search by SKU." /> : <Empty title="No stock items yet" body="Items appear here once a business shares its products." />}
         </Card>
-        <Card title="Material usage" sub="Monthly" className="xl:col-span-2">
+        <Card title="Material usage" sub="Sample data, not connected yet" className="xl:col-span-2">
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 1, height: 1 }}>
               <LineChart data={MATERIAL_USAGE} margin={{ left: -16, right: 8 }}>
@@ -169,22 +240,23 @@ export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: b
         </Card>
       </div>
       <div className="grid gap-4 grid-cols-1 xl:grid-cols-2">
-        <Card title="Suppliers & purchase orders">
-          <div className="overflow-x-auto -mx-5">
-            <table className="w-full text-sm">
-              <thead><tr>{['Supplier', 'PO', 'Delivery', 'Avg unit cost'].map((h, i) => <th key={h} className={`${th} ${i === 0 ? 'pl-5' : ''} ${i === 3 ? 'text-right pr-5' : ''}`}>{h}</th>)}</tr></thead>
-              <tbody>{SUPPLIERS.map((s) => (
-                <tr key={s.po} className="hover:bg-soft">
-                  <td className={`${td} pl-5`}><div className="font-medium">{s.name}</div><div className="text-xs text-muted">{s.items}</div></td>
-                  <td className={`${td} tabular-nums text-xs text-primary`}>{s.po}</td>
-                  <td className={td}><Badge s={s.status} /><div className="text-xs text-muted mt-0.5">ETA {s.eta}</div></td>
-                  <td className={`${td} text-right tabular-nums pr-5`}>₱{s.cost.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td>
-                </tr>))}
-              </tbody>
-            </table>
-          </div>
+        <Card title="Suppliers" sub={`${suppliers.length} suppliers`}>
+          {!data ? <p className="text-sm text-muted py-6">Loading suppliers…</p> : suppliers.length ? (
+            <div className="overflow-auto -mx-5 max-h-[30rem]">
+              <table className="w-full text-sm">
+                <thead><tr>{['Supplier', 'Org', 'Supplies'].map((h, i) => <th key={h} className={`${th} ${i === 0 ? 'pl-5' : ''}`}>{h}</th>)}</tr></thead>
+                <tbody>{suppliers.map((x) => (
+                  <tr key={x.key} className="hover:bg-soft">
+                    <td className={`${td} pl-5 font-medium`}>{x.name}</td>
+                    <td className={td}><OrgTag org={x.org} /></td>
+                    <td className={`${td} pr-5 text-muted !whitespace-normal`}>{x.items || '—'}</td>
+                  </tr>))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty title="No suppliers shared yet" body="Suppliers appear here once a business shares its suppliers table." />}
         </Card>
-        <Card title="Stock movements">
+        <Card title="Stock movements" sub="Sample data, not connected yet">
           <ul className="space-y-4">
             {MOVEMENTS.map((m, i) => (
               <li key={i} className="flex items-center gap-3">
