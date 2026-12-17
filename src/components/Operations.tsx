@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowDownLeft, ArrowUpRight, Lock, Pencil, Plus, RefreshCw, Search, UserPlus, Check } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, Lock, Pencil, RefreshCw, Search, UserPlus, Check } from 'lucide-react'
 import { MATERIAL_USAGE, MOVEMENTS, ORGS, ORG_IDS, peso, stockStatus, type OrgId } from '../data'
 import { Modal } from './Account'
 import { RefreshRow, useLive, type DbOrder } from './Analytics'
@@ -175,7 +175,7 @@ async function loadInventory(orgs: OrgId[]) {
   return { stock, suppliers, problems: problems.sort() }
 }
 
-export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: boolean }) {
+export function Inventory({ lockOrg}: { lockOrg?: OrgId; readOnly?: boolean }) {
   const [q, setQ] = useState('')
   const [data, setData] = useState<Awaited<ReturnType<typeof loadInventory>> | null>(null)
   const [busy, setBusy] = useState(true)
@@ -201,7 +201,7 @@ export function Inventory({ lockOrg, readOnly }: { lockOrg?: OrgId; readOnly?: b
   const items = all.filter((i) => i.item.toLowerCase().includes(q.toLowerCase()) || i.sku.toLowerCase().includes(q.toLowerCase()))
   return (
     <>
-      <PageHead title="Inventory & Suppliers" action={readOnly ? undefined : <button className={btnPrimary}><Plus size={15} /> New purchase order</button>} />
+      <PageHead title="Inventory & Suppliers" />
       <RefreshRow live={{ busy, updatedAt, refresh: () => setTick((t) => t + 1) }} />
       {data?.problems.map((p) => <p key={p} className="text-sm text-amber-600 mb-1">Could not load {p}</p>)}
       <div className="grid gap-4 grid-cols-1 xl:grid-cols-5 mb-4 mt-3">
