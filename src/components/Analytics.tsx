@@ -40,18 +40,29 @@ const dayKey = (d: Date) => d.toLocaleDateString('en-CA')
 const dayLabel = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const pct = (cur: number, prev: number) => (prev ? Math.round(((cur - prev) / prev) * 1000) / 10 : 0)
 
-// Supabase returns at most 1000 rows per request, so we page through.
-export const ORDER_CAP = 30000
-async function fetchOrders(client: SupabaseClient, sinceISO: string, orgId: string | null, toISO?: string) {
-  const rows: DbOrder[] = []
-  for (let from = 0; ; from += 1000) {
+// Supabase returns at most 1000 rows per request, so we page through, 5 pages at a time.
+export const ORDER_CAP = 500000 // Analytics page: safety limit per business
+const LIVE_CAP = 30000 // pages that refresh every 30 s stay lighter
+async function fetchOrders(client: SupabaseClient, sinceISO: string, orgId: string | null, toISO?: string, cap = LIVE_CAP) {
+  const page = async (from: number) => {
     let q = client.from(orgId ? 'orders' : 'printhub_orders').select('id,total,status,created_at,ready_at').gte('created_at', sinceISO)
     if (toISO) q = q.lt('created_at', toISO)
     if (orgId) q = q.eq('organization_id', orgId)
-    const { data, error } = await q.order('created_at', { ascending: false }).range(from, from + 999)
+    // id breaks ties, so orders with the same timestamp are not skipped or repeated between pages
+    const { data, error } = await q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + 999)
     if (error) throw error
-    rows.push(...((data ?? []) as unknown as DbOrder[]))
-    if (!data || data.length < 1000 || rows.length >= ORDER_CAP) break
+    return (data ?? []) as unknown as DbOrder[]
+  }
+  const rows = await page(0)
+  let done = rows.length < 1000
+  while (!done && rows.length < cap) {
+    const start = rows.length
+    const n = Math.min(5, Math.ceil((cap - start) / 1000))
+    const pages = await Promise.all(Array.from({ length: n }, (_, i) => page(start + i * 1000)))
+    for (const p of pages) {
+      rows.push(...p)
+      if (p.length < 1000) { done = true; break }
+    }
   }
   return rows
 }
@@ -67,7 +78,7 @@ export async function fetchOrgOrders(o: OrgId, fromISO: string, toISO: string): 
     if (!hit) return []
     orgId = hit.id
   }
-  return (await fetchOrders(remote ?? supabase, fromISO, orgId, toISO)).map((r) => ({ ...r, org: o }))
+  return (await fetchOrders(remote ?? supabase, fromISO, orgId, toISO, ORDER_CAP)).map((r) => ({ ...r, org: o }))
 }
 
 // Loads one organization: from its own Supabase project if it is set in .env, otherwise from your main database.
